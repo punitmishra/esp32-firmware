@@ -1,5 +1,4 @@
 #include <WiFi.h>
-#include <WebServer.h>
 #include <HTTPClient.h>
 #include <ESPAsyncWebServer.h>
 #include <AsyncTCP.h>
@@ -164,11 +163,17 @@ static const unsigned char icon_cloud[] PROGMEM = {
 // ============== OBJECTS ==============
 U8G2_SSD1306_128X64_NONAME_F_SW_I2C u8g2(U8G2_R0, OLED_SCL, OLED_SDA, U8X8_PIN_NONE);
 
-WebServer server(80);
+AsyncWebServer server(80);       // HTTP API server on port 80 (async)
 AsyncWebServer asyncServer(81);  // WebSocket server on port 81
 AsyncWebSocket ws("/ws");        // WebSocket endpoint
 HTTPClient http;
 Preferences prefs;
+
+// Deferred reboot: async request handlers run on the AsyncTCP task and must
+// not block, so /save and /reboot set this and loop() performs the actual
+// restart once the HTTP response has had time to flush to the client.
+volatile bool pendingRestart = false;
+unsigned long restartAt = 0;
 
 // ============== FORWARD DECLARATIONS ==============
 void saveWiFiCredentials();
@@ -855,20 +860,21 @@ button{width:100%;padding:12px;border:none;border-radius:8px;font-weight:600;cur
 }
 
 void setupWebServer() {
-  server.on("/", HTTP_GET, []() {
-    server.send(200, "text/html", getWebPage());
+  server.on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
+    request->send(200, "text/html", getWebPage());
   });
 
-  server.on("/save", HTTP_POST, []() {
-    staSSID = server.arg("ssid");
-    staPassword = server.arg("pass");
+  server.on("/save", HTTP_POST, [](AsyncWebServerRequest *request) {
+    if (request->hasParam("ssid", true)) staSSID = request->getParam("ssid", true)->value();
+    if (request->hasParam("pass", true)) staPassword = request->getParam("pass", true)->value();
     saveWiFiCredentials();
-    server.send(200, "text/html", "<html><body style='background:#0a0a0f;color:#fff;display:flex;justify-content:center;align-items:center;height:100vh'><h2>Saved! Rebooting...</h2></body></html>");
-    delay(2000);
-    ESP.restart();
+    request->send(200, "text/html", "<html><body style='background:#0a0a0f;color:#fff;display:flex;justify-content:center;align-items:center;height:100vh'><h2>Saved! Rebooting...</h2></body></html>");
+    // Reboot from loop() once the response has flushed (see pendingRestart).
+    restartAt = millis() + 2000;
+    pendingRestart = true;
   });
 
-  server.on("/api/status", HTTP_GET, []() {
+  server.on("/api/status", HTTP_GET, [](AsyncWebServerRequest *request) {
     StaticJsonDocument<512> doc;
     doc["device"] = deviceName;
     doc["uptime"] = (millis() - bootTime) / 1000;
@@ -885,10 +891,10 @@ void setupWebServer() {
 
     String json;
     serializeJson(doc, json);
-    server.send(200, "application/json", json);
+    request->send(200, "application/json", json);
   });
 
-  server.on("/api/trains", HTTP_GET, []() {
+  server.on("/api/trains", HTTP_GET, [](AsyncWebServerRequest *request) {
     StaticJsonDocument<512> doc;
     JsonArray arr = doc.createNestedArray("trains");
     for (int i = 0; i < trainCount; i++) {
@@ -900,75 +906,82 @@ void setupWebServer() {
     }
     String json;
     serializeJson(doc, json);
-    server.send(200, "application/json", json);
+    request->send(200, "application/json", json);
   });
 
   // GET /api/led → report all 6 LED states
-  server.on("/api/led", HTTP_GET, []() {
+  server.on("/api/led", HTTP_GET, [](AsyncWebServerRequest *request) {
+    // AsyncWebServer prefix-matches, so this route also claims GETs on
+    // /api/led/<n>/<state>. Those drive paths are POST-only: a GET to them
+    // is method-not-allowed, never a read of the state array.
+    if (request->url() != "/api/led") {
+      request->send(405, "application/json", "{\"error\":\"method not allowed — POST only\"}");
+      return;
+    }
     StaticJsonDocument<128> d;
     JsonArray a = d.createNestedArray("leds");
     for (int i = 0; i < HOUSE_LED_COUNT; i++) a.add(houseLedState[i]);
     String j; serializeJson(d, j);
-    server.send(200, "application/json", j);
+    request->send(200, "application/json", j);
   });
 
   // POST /api/led/<n>/<on|off> → drive one building LED.
-  // The ESP32 WebServer doesn't do path parameters out of the box, so we
-  // use server.onNotFound() as a one-line router for this URL family.
-  server.onNotFound([]() {
-    String uri = server.uri();
+  // AsyncWebServer has no built-in path parameters, so onNotFound() acts as a
+  // one-line router for this URL family (everything else falls through to 404).
+  server.onNotFound([](AsyncWebServerRequest *request) {
+    String uri = request->url();
     // Everything else: honest 404.
     if (!uri.startsWith("/api/led/")) {
-      server.send(404, "application/json", "{\"error\":\"not found\"}");
+      request->send(404, "application/json", "{\"error\":\"not found\"}");
       return;
     }
     // Only POST mutates state — GETs on a non-registered /api/led/ path
     // get a method-not-allowed, never a toggle.
-    if (server.method() != HTTP_POST) {
-      server.send(405, "application/json", "{\"error\":\"method not allowed — POST only\"}");
+    if (request->method() != HTTP_POST) {
+      request->send(405, "application/json", "{\"error\":\"method not allowed — POST only\"}");
       return;
     }
     // Expect "/api/led/<n>/<state>"
     int firstSlash = uri.indexOf('/', 9);
     if (firstSlash < 0) {
-      server.send(400, "application/json", "{\"error\":\"expected /api/led/<n>/<state>\"}");
+      request->send(400, "application/json", "{\"error\":\"expected /api/led/<n>/<state>\"}");
       return;
     }
     String idxStr = uri.substring(9, firstSlash);
     if (idxStr.length() == 0) {
-      server.send(400, "application/json", "{\"error\":\"missing led index\"}");
+      request->send(400, "application/json", "{\"error\":\"missing led index\"}");
       return;
     }
     // toInt() silently returns 0 on non-numeric input; reject explicitly.
     for (size_t i = 0; i < idxStr.length(); i++) {
       if (!isDigit(idxStr[i])) {
-        server.send(400, "application/json", "{\"error\":\"led index must be numeric\"}");
+        request->send(400, "application/json", "{\"error\":\"led index must be numeric\"}");
         return;
       }
     }
     int n = idxStr.toInt();
     if (n < 0 || n >= HOUSE_LED_COUNT) {
-      server.send(400, "application/json", "{\"error\":\"led index out of range\"}");
+      request->send(400, "application/json", "{\"error\":\"led index out of range\"}");
       return;
     }
     String state = uri.substring(firstSlash + 1);
     bool on;
     if      (state == "on"  || state == "1" || state == "true")  on = true;
     else if (state == "off" || state == "0" || state == "false") on = false;
-    else { server.send(400, "application/json", "{\"error\":\"state must be on|off\"}"); return; }
+    else { request->send(400, "application/json", "{\"error\":\"state must be on|off\"}"); return; }
     digitalWrite(HOUSE_PINS[n], on ? HIGH : LOW);
     houseLedState[n] = on;
     StaticJsonDocument<96> d;
     d["led"] = n;
     d["on"]  = on;
     String j; serializeJson(d, j);
-    server.send(200, "application/json", j);
+    request->send(200, "application/json", j);
   });
 
-  server.on("/reboot", HTTP_GET, []() {
-    server.send(200, "text/plain", "Rebooting...");
-    delay(500);
-    ESP.restart();
+  server.on("/reboot", HTTP_GET, [](AsyncWebServerRequest *request) {
+    request->send(200, "text/plain", "Rebooting...");
+    restartAt = millis() + 500;
+    pendingRestart = true;
   });
 
   server.begin();
@@ -1296,8 +1309,12 @@ void loop() {
   // Clean up old WebSocket clients
   ws.cleanupClients();
 
-  // Handle web server
-  server.handleClient();
+  // Deferred reboot requested by an async handler (/save, /reboot): perform it
+  // here once the response has had time to flush. AsyncWebServer serves
+  // requests on its own task, so loop() no longer pumps the HTTP server.
+  if (pendingRestart && millis() >= restartAt) {
+    ESP.restart();
+  }
 
   // Periodic API update
   if (staConnected && millis() - lastApiUpdate > API_UPDATE_INTERVAL) {
