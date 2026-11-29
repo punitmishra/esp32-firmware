@@ -175,6 +175,10 @@ Preferences prefs;
 volatile bool pendingRestart = false;
 unsigned long restartAt = 0;
 
+// Set by setupOLED()'s I2C probe. These nodes also run on display-less boards;
+// when false, all rendering is skipped so the firmware runs clean headless.
+bool displayPresent = false;
+
 // ============== FORWARD DECLARATIONS ==============
 void saveWiFiCredentials();
 void onWsEvent(AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len);
@@ -595,6 +599,22 @@ void setupWebSocketServer() {
 // ============== SETUP FUNCTIONS ==============
 void setupOLED() {
   Serial.println("Initializing OLED...");
+
+  // Probe for the SSD1306 before driving it. On a display-less board the
+  // boot animation's sendBuffer() calls over software I2C stall ~0.5s each
+  // waiting for an ACK that never comes (~20s added to boot, and a sluggish
+  // loop()). A quick hardware-I2C ACK/NACK check tells us whether to render
+  // at all; Wire is released immediately so u8g2's software I2C can take over.
+  Wire.begin(OLED_SDA, OLED_SCL);
+  Wire.beginTransmission(0x3C);  // SSD1306 default 7-bit address
+  displayPresent = (Wire.endTransmission() == 0);
+  Wire.end();
+
+  if (!displayPresent) {
+    Serial.println("No OLED detected -> running headless (display disabled)");
+    return;
+  }
+
   pinMode(OLED_SDA, OUTPUT);
   pinMode(OLED_SCL, OUTPUT);
 
@@ -686,22 +706,24 @@ void setupWiFiStation() {
 
     int attempts = 0;
     while (WiFi.status() != WL_CONNECTED && attempts < 20) {
-      u8g2.clearBuffer();
+      if (displayPresent) {
+        u8g2.clearBuffer();
 
-      u8g2.drawXBMP(X + 36 - ICON_WIFI_W/2, Y + 12, ICON_WIFI_W, ICON_WIFI_H, icon_wifi);
+        u8g2.drawXBMP(X + 36 - ICON_WIFI_W/2, Y + 12, ICON_WIFI_W, ICON_WIFI_H, icon_wifi);
 
-      u8g2.setFont(u8g2_font_6x10_tr);
-      drawCentered(Y + 30, "Connecting", 6);
+        u8g2.setFont(u8g2_font_6x10_tr);
+        drawCentered(Y + 30, "Connecting", 6);
 
-      u8g2.setFont(u8g2_font_5x7_tr);
-      String dots = "";
-      for (int d = 0; d < (attempts % 4); d++) dots += ".";
-      drawCentered(Y + 38, dots.c_str(), 5);
+        u8g2.setFont(u8g2_font_5x7_tr);
+        String dots = "";
+        for (int d = 0; d < (attempts % 4); d++) dots += ".";
+        drawCentered(Y + 38, dots.c_str(), 5);
 
-      u8g2.drawFrame(X + 10, Y + 41, 52, 5);
-      u8g2.drawBox(X + 11, Y + 42, (50 * attempts) / 20, 3);
+        u8g2.drawFrame(X + 10, Y + 41, 52, 5);
+        u8g2.drawBox(X + 11, Y + 42, (50 * attempts) / 20, 3);
 
-      u8g2.sendBuffer();
+        u8g2.sendBuffer();
+      }
 
       delay(500);
       Serial.print(".");
@@ -713,25 +735,29 @@ void setupWiFiStation() {
       staIP = WiFi.localIP().toString();
       Serial.printf("\nConnected! IP: %s\n", staIP.c_str());
 
-      u8g2.clearBuffer();
-      u8g2.drawXBMP(X + 36 - ICON_WIFI_W/2, Y + 12, ICON_WIFI_W, ICON_WIFI_H, icon_wifi);
-      u8g2.setFont(u8g2_font_6x10_tr);
-      drawCentered(Y + 30, "Connected!", 6);
-      u8g2.setFont(u8g2_font_5x7_tr);
-      drawCentered(Y + 40, staIP.c_str(), 5);
-      u8g2.sendBuffer();
-      delay(1000);
+      if (displayPresent) {
+        u8g2.clearBuffer();
+        u8g2.drawXBMP(X + 36 - ICON_WIFI_W/2, Y + 12, ICON_WIFI_W, ICON_WIFI_H, icon_wifi);
+        u8g2.setFont(u8g2_font_6x10_tr);
+        drawCentered(Y + 30, "Connected!", 6);
+        u8g2.setFont(u8g2_font_5x7_tr);
+        drawCentered(Y + 40, staIP.c_str(), 5);
+        u8g2.sendBuffer();
+        delay(1000);
+      }
 
       setupWebSocketServer();
       // Fetch initial data via HTTP
       fetchAllDataHTTP();
     } else {
       Serial.println("\nConnection failed");
-      u8g2.clearBuffer();
-      u8g2.setFont(u8g2_font_6x10_tr);
-      drawCentered(Y + 30, "Failed", 6);
-      u8g2.sendBuffer();
-      delay(1000);
+      if (displayPresent) {
+        u8g2.clearBuffer();
+        u8g2.setFont(u8g2_font_6x10_tr);
+        drawCentered(Y + 30, "Failed", 6);
+        u8g2.sendBuffer();
+        delay(1000);
+      }
     }
   }
 }
@@ -1226,6 +1252,7 @@ void drawWeatherScreen() {
 }
 
 void drawTransition(int nextScreen) {
+  if (!displayPresent) return;
   const char* names[] = {"WiFi", "BLE", "Trains", "Schedule", "Stats", "News", "Weather"};
   int centerX = X + 36;
 
@@ -1259,6 +1286,7 @@ void drawTransition(int nextScreen) {
 }
 
 void updateDisplay() {
+  if (!displayPresent) return;
   u8g2.clearBuffer();
   animFrame = (animFrame + 1) % 60;
 

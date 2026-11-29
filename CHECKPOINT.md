@@ -147,6 +147,17 @@ Serial monitor: `pio device monitor`
 
 ## Changelog since last checkpoint
 
+- **2026-11-29** — Headless display support. `setupOLED()` now probes for the
+  SSD1306 (one-shot hardware-I2C ACK check of `0x3C`, then releases Wire so the
+  software-I2C driver takes over) and sets a global `displayPresent`. When no
+  panel is found, the boot animation, `updateDisplay()`, `drawTransition()`, and
+  the WiFi-connect UI are all skipped. Fixes a ~21s boot stall on display-less
+  boards: the boot animation's 42 `sendBuffer()` calls over software I2C each
+  blocked ~0.5s waiting for an ACK that never came (bisected via boot-timing
+  Serial prints — the whole gap was before WiFi init). One firmware now runs
+  clean on both the OLED boards and the bare/display-less ESP32-C3s. Verified on
+  a display-less board flashed as node2: boot to `=== Ready ===` in ~1.5s (was
+  ~24s), joins WiFi, pulls train data, and registers `online` on the Pi.
 - **2026-11-25** — Ported the node-side HTTP API (port 80) from the synchronous
   `WebServer` to async `AsyncWebServer` (ESPAsyncWebServer, already used for the
   port-81 WebSocket). Fixes the inbound server wedging: the old sync server was
