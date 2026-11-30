@@ -200,7 +200,10 @@ static const unsigned char icon_cloud[] PROGMEM = {
 };
 
 // ============== OBJECTS ==============
-U8G2_SSD1306_128X64_NONAME_F_SW_I2C u8g2(U8G2_R0, OLED_SCL, OLED_SDA, U8X8_PIN_NONE);
+// Hardware I2C (Wire) — ~20x faster sendBuffer than bit-banged software I2C.
+// Fixes the ~21s boot animation and lets node2/3 hold the 300ms crossing flash
+// cadence. See docs/superpowers/specs/2026-11-30-display-v2-design.md Phase 4.
+U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE);
 
 AsyncWebServer server(80);       // HTTP API server on port 80 (async)
 AsyncWebServer asyncServer(81);  // WebSocket server on port 81
@@ -662,12 +665,15 @@ void setupOLED() {
     return;
   }
 
-  pinMode(OLED_SDA, OUTPUT);
-  pinMode(OLED_SCL, OUTPUT);
-
+  // Hardware-I2C path: the HW_I2C u8g2 constructor drives the panel over Wire.
+  // Bring Wire up on the OLED pins explicitly first (some cores otherwise
+  // re-Wire.begin() with default pins inside u8g2.begin()), then 400kHz.
+  // If a module misbehaves at 400kHz, drop to setBusClock(100000) (~5x still).
+  Wire.begin(OLED_SDA, OLED_SCL);
+  u8g2.setBusClock(400000);
   u8g2.begin();
   u8g2.setContrast(255);
-  Serial.println("OLED initialized");
+  Serial.println("OLED initialized (hardware I2C @400kHz)");
 
   // Boot animation - train moving across screen
   for (int i = -30; i <= 80; i += 3) {
@@ -1189,7 +1195,7 @@ void drawBLEScreen() {
   drawCentered(Y + 30, "Bluetooth", 6);
 
   u8g2.setFont(u8g2_font_5x7_tr);
-  drawCentered(Y + 38, deviceName.substring(7).c_str(), 5);
+  drawCentered(Y + 38, deviceName.substring(8).c_str(), 5);  // "RailCmd-" is 8 chars (7 left a stray '-')
 
   if (bleClientConnected) {
     char buf[16];
