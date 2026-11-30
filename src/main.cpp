@@ -639,6 +639,23 @@ void setupWebSocketServer() {
 }
 
 // ============== SETUP FUNCTIONS ==============
+#if IS_CROSSING_NODE
+void updateCrossing();  // defined in the crossing section below
+#endif
+
+// Crossing-aware wait: on crossing nodes, keep servicing the crossing while we
+// block (boot animation, WiFi connect, screen transition) so the flasher stays
+// live from power-on — this closes the startup dead-zone. On non-crossing nodes
+// it is a plain delay(), so their behaviour is unchanged.
+static void busyWait(unsigned long ms) {
+#if IS_CROSSING_NODE
+  unsigned long startMs = millis();
+  while (millis() - startMs < ms) { updateCrossing(); delay(2); }
+#else
+  delay(ms);
+#endif
+}
+
 void setupOLED() {
   Serial.println("Initializing OLED...");
 
@@ -699,7 +716,7 @@ void setupOLED() {
     }
 
     u8g2.sendBuffer();
-    delay(30);
+    busyWait(30);
   }
 
   // Show title with fade-in effect
@@ -708,7 +725,7 @@ void setupOLED() {
     u8g2.setFont(u8g2_font_6x10_tr);
     drawCentered(Y + 22, "RailCommand", 6);
     u8g2.setFont(u8g2_font_5x7_tr);
-    drawCentered(Y + 33, "v1.0", 5);
+    drawCentered(Y + 33, "v2", 5);
 
     // Draw decorative lines that grow
     int lineLen = frame * 12;
@@ -716,9 +733,9 @@ void setupOLED() {
     u8g2.drawHLine(X + 36 - lineLen/2, Y + 38, lineLen);
 
     u8g2.sendBuffer();
-    delay(80);
+    busyWait(80);
   }
-  delay(600);
+  busyWait(600);
 }
 
 void setupWiFiAP() {
@@ -778,7 +795,7 @@ void setupWiFiStation() {
         u8g2.sendBuffer();
       }
 
-      delay(500);
+      busyWait(500);
       Serial.print(".");
       attempts++;
     }
@@ -796,7 +813,7 @@ void setupWiFiStation() {
         u8g2.setFont(u8g2_font_5x7_tr);
         drawCentered(Y + 40, staIP.c_str(), 5);
         u8g2.sendBuffer();
-        delay(1000);
+        busyWait(1000);
       }
 
       setupWebSocketServer();
@@ -809,7 +826,7 @@ void setupWiFiStation() {
         u8g2.setFont(u8g2_font_6x10_tr);
         drawCentered(Y + 30, "Failed", 6);
         u8g2.sendBuffer();
-        delay(1000);
+        busyWait(1000);
       }
     }
   }
@@ -1359,10 +1376,10 @@ void drawTransition(int nextScreen) {
     u8g2.drawStr(X + (72 - nameLen) / 2 + offsetX, Y + 30, names[nextScreen]);
 
     u8g2.sendBuffer();
-    delay(40);
+    busyWait(40);
   }
 
-  delay(200);
+  busyWait(200);
 }
 
 void updateDisplay() {
