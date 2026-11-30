@@ -147,6 +147,15 @@ Serial monitor: `pio device monitor`
 
 ## Changelog since last checkpoint
 
+- **2026-11-30** — Hardened the OLED probe against a faulted I2C bus. One board
+  has a marginal/intermittent OLED connection whose bus ACKs at *every* address
+  (full 0x01–0x7E scan), which fooled the single-0x3C probe into "display present"
+  and brought back the ~21s boot stall. Probe now requires 0x3C to ACK **and** two
+  unused addresses (0x10, 0x55) to NACK; a stuck/faulted bus fails that and the
+  board runs headless (boots in ~4s, no stall). Ruled out via on-board diagnostics:
+  not an SDA→GND short (lines idle high), not an SDA↔SCL bridge (lines independent)
+  — a marginal SDA/GND joint or failing module. The display works once the hardware
+  bus fault is repaired; no firmware change needed then (auto-detect handles it).
 - **2026-11-29** — Headless display support. `setupOLED()` now probes for the
   SSD1306 (one-shot hardware-I2C ACK check of `0x3C`, then releases Wire so the
   software-I2C driver takes over) and sets a global `displayPresent`. When no

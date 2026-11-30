@@ -600,18 +600,26 @@ void setupWebSocketServer() {
 void setupOLED() {
   Serial.println("Initializing OLED...");
 
-  // Probe for the SSD1306 before driving it. On a display-less board the
-  // boot animation's sendBuffer() calls over software I2C stall ~0.5s each
-  // waiting for an ACK that never comes (~20s added to boot, and a sluggish
-  // loop()). A quick hardware-I2C ACK/NACK check tells us whether to render
-  // at all; Wire is released immediately so u8g2's software I2C can take over.
+  // Probe the I2C bus before driving it, so a display-less (or faulted) board
+  // runs headless instead of stalling ~0.5s per sendBuffer() on a dead bus
+  // (~20s added to boot, sluggish loop()). A single-address ACK is NOT enough:
+  // a faulted bus (observed on a board with a bad OLED connection) ACKs at
+  // *every* address. So require the panel to ACK at 0x3C AND two known-unused
+  // addresses to NACK; a stuck/faulted bus ACKs those too and is treated as
+  // "no display". Wire is released immediately so u8g2's software I2C can run.
   Wire.begin(OLED_SDA, OLED_SCL);
   Wire.beginTransmission(0x3C);  // SSD1306 default 7-bit address
-  displayPresent = (Wire.endTransmission() == 0);
+  bool ack3C = (Wire.endTransmission() == 0);
+  Wire.beginTransmission(0x10);  // unused address — must NACK on a healthy bus
+  bool ackBogus1 = (Wire.endTransmission() == 0);
+  Wire.beginTransmission(0x55);  // unused address — must NACK on a healthy bus
+  bool ackBogus2 = (Wire.endTransmission() == 0);
   Wire.end();
+  displayPresent = ack3C && !ackBogus1 && !ackBogus2;
 
   if (!displayPresent) {
-    Serial.println("No OLED detected -> running headless (display disabled)");
+    Serial.printf("No usable OLED (0x3C ack=%d, bus-fault/all-ack=%d) -> running headless\n",
+                  ack3C, (ackBogus1 || ackBogus2));
     return;
   }
 
