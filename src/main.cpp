@@ -40,6 +40,37 @@
   #define STATIC_IP_LAST_OCTET 250
 #endif
 
+// ── Crossing profile (per-node, compile-time) ──
+// Nodes 2 & 3 are autonomous railroad-crossing nodes: local train detection
+// (reed + HC-SR04) drives a flashing-red crossing locally. Node 3 also drives a
+// red/green signal mast. Channel numbers are indices into HOUSE_PINS[].
+#if NODE_ID == 2 || NODE_ID == 3
+  #define IS_CROSSING_NODE 1
+  #define XING_CH_A        0     // crossing red A  (HOUSE_PINS[0] = GPIO0)
+  #define XING_CH_B        1     // crossing red B  (HOUSE_PINS[1] = GPIO1)
+  #define REED_PIN         2     // reed, INPUT_PULLUP, active-low (GPIO2 is a strap pin)
+  #define SR04_TRIG_PIN    20    // HC-SR04 trigger
+  #define SR04_ECHO_PIN    21    // HC-SR04 echo (via 1k/2k divider -> 3.3V)
+#else
+  #define IS_CROSSING_NODE 0
+#endif
+
+#if NODE_ID == 3
+  #define HAS_SIGNAL   1
+  #define SIG_RED_CH   2         // signal RED   (HOUSE_PINS[2] = GPIO3)
+  #define SIG_GREEN_CH 3         // signal GREEN (HOUSE_PINS[3] = GPIO4)
+#else
+  #define HAS_SIGNAL   0
+#endif
+
+// Crossing timing / thresholds
+#define XING_FLASH_MS        300     // alternate-flash half-period (ms)
+#define XING_CLEAR_DELAY_MS  3000    // keep flashing this long after the section clears
+#define XING_OCCUPY_CM       10      // HC-SR04 distance under this = train present
+#define SR04_PING_MS         100     // min interval between ultrasonic pings
+#define SR04_ECHO_TIMEOUT_US 15000   // pulseIn timeout (~2.5 m); 0 => no echo
+#define REED_DEBOUNCE_MS     30
+
 #define DEVICE_NAME_PREFIX "RailCmd-"
 #define BLE_SERVICE_UUID        "4fafc201-1fb5-459e-8fcc-c5c9c331914b"
 #define BLE_CHARACTERISTIC_UUID "beb5483e-36e1-4688-b7f5-ea07361b26a8"
@@ -900,6 +931,17 @@ button{width:100%;padding:12px;border:none;border-radius:8px;font-weight:600;cur
   return html;
 }
 
+// Crossing state declared here so /api/status (below) can report it; the
+// definitions live in the crossing section near loop(). isOwnedChannel() is
+// defined on all nodes (returns false where the crossing macros aren't set).
+#if IS_CROSSING_NODE
+enum CrossingState { XING_IDLE, XING_ACTIVE, XING_CLEARING };
+extern CrossingState gXingState;
+extern bool gOccupied;
+extern float lastDistanceCm;
+#endif
+bool isOwnedChannel(int ch);
+
 void setupWebServer() {
   server.on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
     request->send(200, "text/html", getWebPage());
@@ -916,7 +958,7 @@ void setupWebServer() {
   });
 
   server.on("/api/status", HTTP_GET, [](AsyncWebServerRequest *request) {
-    StaticJsonDocument<512> doc;
+    StaticJsonDocument<768> doc;
     doc["device"] = deviceName;
     doc["uptime"] = (millis() - bootTime) / 1000;
     doc["heap_free"] = ESP.getFreeHeap();
@@ -929,6 +971,18 @@ void setupWebServer() {
     doc["led_count"] = HOUSE_LED_COUNT;
     JsonArray leds = doc.createNestedArray("leds");
     for (int i = 0; i < HOUSE_LED_COUNT; i++) leds.add(houseLedState[i]);
+
+#if IS_CROSSING_NODE
+    JsonObject xing = doc.createNestedObject("crossing");
+    xing["occupied"] = gOccupied;
+    xing["state"] = (int)gXingState;
+    xing["distance_cm"] = lastDistanceCm;
+    xing["flashing"] = (gXingState != XING_IDLE);
+#endif
+#if HAS_SIGNAL
+    JsonObject sig = doc.createNestedObject("signal");
+    sig["red"] = (gXingState != XING_IDLE);
+#endif
 
     String json;
     serializeJson(doc, json);
@@ -1003,6 +1057,10 @@ void setupWebServer() {
     int n = idxStr.toInt();
     if (n < 0 || n >= HOUSE_LED_COUNT) {
       request->send(400, "application/json", "{\"error\":\"led index out of range\"}");
+      return;
+    }
+    if (isOwnedChannel(n)) {
+      request->send(409, "application/json", "{\"error\":\"channel owned by crossing/signal\"}");
       return;
     }
     String state = uri.substring(firstSlash + 1);
@@ -1338,6 +1396,15 @@ void setup() {
     houseLedState[i] = false;
   }
 
+#if IS_CROSSING_NODE
+  // Crossing sensors: reed (active-low) + HC-SR04 ultrasonic
+  pinMode(REED_PIN, INPUT_PULLUP);
+  pinMode(SR04_TRIG_PIN, OUTPUT);
+  digitalWrite(SR04_TRIG_PIN, LOW);
+  pinMode(SR04_ECHO_PIN, INPUT);
+  Serial.println("Crossing node: sensors armed");
+#endif
+
   setupOLED();
   setupWiFiAP();
   setupWiFiStation();
@@ -1348,9 +1415,113 @@ void setup() {
   Serial.println("=== Ready ===");
 }
 
+#if IS_CROSSING_NODE
+// ============== CROSSING (nodes 2 & 3) ==============
+float lastDistanceCm = -1.0f;      // last HC-SR04 reading (-1 = no echo)
+unsigned long lastPingMs = 0;
+int reedStable = HIGH;             // debounced reed level (HIGH = open)
+int reedLastRead = HIGH;
+unsigned long reedChangeMs = 0;
+
+// One HC-SR04 ping. Returns distance in cm, or -1.0 on echo timeout.
+// pulseIn blocks at most SR04_ECHO_TIMEOUT_US (~15 ms) when there is no echo.
+float readDistanceCm() {
+  digitalWrite(SR04_TRIG_PIN, LOW);
+  delayMicroseconds(2);
+  digitalWrite(SR04_TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(SR04_TRIG_PIN, LOW);
+  unsigned long us = pulseIn(SR04_ECHO_PIN, HIGH, SR04_ECHO_TIMEOUT_US);
+  if (us == 0) return -1.0f;       // no echo -> sensor absent/out of range
+  return us / 58.0f;               // µs -> cm
+}
+
+// Fused, debounced train detection: reed closed OR object within XING_OCCUPY_CM.
+// The ultrasonic ping is throttled to SR04_PING_MS; the reed is debounced.
+bool isOccupied() {
+  int r = digitalRead(REED_PIN);               // active-low: LOW = magnet/closed
+  if (r != reedLastRead) { reedLastRead = r; reedChangeMs = millis(); }
+  if (millis() - reedChangeMs >= REED_DEBOUNCE_MS) reedStable = r;
+  bool reedActive = (reedStable == LOW);
+
+  if (millis() - lastPingMs >= SR04_PING_MS) {
+    lastPingMs = millis();
+    lastDistanceCm = readDistanceCm();
+  }
+  bool rangeActive = (lastDistanceCm > 0.0f && lastDistanceCm < XING_OCCUPY_CM);
+
+  return reedActive || rangeActive;
+}
+
+CrossingState gXingState = XING_IDLE;
+bool gOccupied = false;            // cached occupancy (reported by /api/status)
+unsigned long xingClearMs = 0;     // when the section last went clear (CLEARING)
+unsigned long xingFlashMs = 0;     // last flash toggle
+bool xingPhase = false;
+
+// Drive one of the 6 LED channels and keep houseLedState in sync.
+void setChannel(int ch, bool on) {
+  digitalWrite(HOUSE_PINS[ch], on ? HIGH : LOW);
+  houseLedState[ch] = on;
+}
+
+// Non-blocking crossing state machine; call every loop(). Runs entirely on
+// local sensors — no network, so it works with the Pi/WiFi down.
+void updateCrossing() {
+  bool occ = isOccupied();
+  gOccupied = occ;
+
+  switch (gXingState) {
+    case XING_IDLE:
+      if (occ) { gXingState = XING_ACTIVE; xingFlashMs = 0; }  // start flashing at once
+      break;
+    case XING_ACTIVE:
+      if (!occ) { gXingState = XING_CLEARING; xingClearMs = millis(); }
+      break;
+    case XING_CLEARING:
+      if (occ) gXingState = XING_ACTIVE;
+      else if (millis() - xingClearMs >= XING_CLEAR_DELAY_MS) gXingState = XING_IDLE;
+      break;
+  }
+
+  if (gXingState == XING_IDLE) {
+    setChannel(XING_CH_A, false);
+    setChannel(XING_CH_B, false);
+  } else if (millis() - xingFlashMs >= XING_FLASH_MS) {
+    xingFlashMs = millis();
+    xingPhase = !xingPhase;
+    setChannel(XING_CH_A, xingPhase);
+    setChannel(XING_CH_B, !xingPhase);
+  }
+
+#if HAS_SIGNAL
+  // Signal mast follows the crossing: RED while a train is in section, else GREEN.
+  bool trainPresent = (gXingState != XING_IDLE);
+  setChannel(SIG_RED_CH, trainPresent);
+  setChannel(SIG_GREEN_CH, !trainPresent);
+#endif
+}
+#endif  // IS_CROSSING_NODE
+
+// Channels the crossing/signal state machine owns — Pi writes to these are rejected.
+bool isOwnedChannel(int ch) {
+#if IS_CROSSING_NODE
+  if (ch == XING_CH_A || ch == XING_CH_B) return true;
+#endif
+#if HAS_SIGNAL
+  if (ch == SIG_RED_CH || ch == SIG_GREEN_CH) return true;
+#endif
+  (void)ch;
+  return false;
+}
+
 void loop() {
   // Clean up old WebSocket clients
   ws.cleanupClients();
+
+#if IS_CROSSING_NODE
+  updateCrossing();   // autonomous local crossing — independent of the Pi/WiFi
+#endif
 
   // Deferred reboot requested by an async handler (/save, /reboot): perform it
   // here once the response has had time to flush. AsyncWebServer serves

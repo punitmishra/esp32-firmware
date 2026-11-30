@@ -171,6 +171,21 @@ Serial monitor: `pio device monitor`
 
 ## Changelog since last checkpoint
 
+- **2026-11-30** — **Autonomous railroad crossings on node2 & node3**
+  (branch `feat/autonomous-crossing`). Each detects its own train locally — reed
+  on **GPIO2** (`INPUT_PULLUP`, active-low) OR HC-SR04 on **GPIO20 (trig) / GPIO21
+  (echo, via 1 kΩ/2 kΩ divider, 5 V supply)**, `<10 cm` = occupied — and runs a
+  non-blocking flashing-red sequence (`updateCrossing()` in `loop()`): alternate
+  every 300 ms while occupied, stop ~3 s after clear. Works with the Pi/WiFi down.
+  node3 also drives a **red/green signal mast** (RED while a train's in section).
+  LED channels per node: node2 = ch0/1 crossing + ch2-5 construction lights;
+  node3 = ch0/1 crossing + ch2 signal-RED + ch3 signal-GREEN + ch4/5 house lights.
+  Crossing/signal channels are **owned** — `POST /api/led` to them returns **409**;
+  `GET /api/status` reports a `crossing` (and node3 `signal`) object. All compile-time
+  per `NODE_ID`; nodes 1/4/5 unchanged. Spec/plan under `docs/superpowers/`.
+  **Hardware acceptance pending sensor wiring. Pi-session follow-ups:** drop
+  `distances.add("crossing1",25,8)`, stop the CPX crossing-flash for these zones,
+  keep Servo 1 (gate).
 - **2026-11-30** — Reorganized the physical boards to their final node identities
   (reflashed over USB; each kept its stored WiFi creds so it came up directly at
   the new static IP). 3 good-display boards → node1/2/3, the faulted-display board
