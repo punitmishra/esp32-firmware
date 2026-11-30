@@ -1,5 +1,6 @@
 .pio/
 .DS_Store
+.superpowers/
 include/
 test/
 lib/

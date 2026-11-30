@@ -40,6 +40,37 @@
   #define STATIC_IP_LAST_OCTET 250
 #endif
 
+// ── Crossing profile (per-node, compile-time) ──
+// Nodes 2 & 3 are autonomous railroad-crossing nodes: local train detection
+// (reed + HC-SR04) drives a flashing-red crossing locally. Node 3 also drives a
+// red/green signal mast. Channel numbers are indices into HOUSE_PINS[].
+#if NODE_ID == 2 || NODE_ID == 3
+  #define IS_CROSSING_NODE 1
+  #define XING_CH_A        0     // crossing red A  (HOUSE_PINS[0] = GPIO0)
+  #define XING_CH_B        1     // crossing red B  (HOUSE_PINS[1] = GPIO1)
+  #define REED_PIN         2     // reed, INPUT_PULLUP, active-low (GPIO2 is a strap pin)
+  #define SR04_TRIG_PIN    20    // HC-SR04 trigger
+  #define SR04_ECHO_PIN    21    // HC-SR04 echo (via 1k/2k divider -> 3.3V)
+#else
+  #define IS_CROSSING_NODE 0
+#endif
+
+#if NODE_ID == 3
+  #define HAS_SIGNAL   1
+  #define SIG_RED_CH   2         // signal RED   (HOUSE_PINS[2] = GPIO3)
+  #define SIG_GREEN_CH 3         // signal GREEN (HOUSE_PINS[3] = GPIO4)
+#else
+  #define HAS_SIGNAL   0
+#endif
+
+// Crossing timing / thresholds
+#define XING_FLASH_MS        300     // alternate-flash half-period (ms)
+#define XING_CLEAR_DELAY_MS  3000    // keep flashing this long after the section clears
+#define XING_OCCUPY_CM       10      // HC-SR04 distance under this = train present
+#define SR04_PING_MS         100     // min interval between ultrasonic pings
+#define SR04_ECHO_TIMEOUT_US 15000   // pulseIn timeout (~2.5 m); 0 => no echo
+#define REED_DEBOUNCE_MS     30
+
 #define DEVICE_NAME_PREFIX "RailCmd-"
 #define BLE_SERVICE_UUID        "4fafc201-1fb5-459e-8fcc-c5c9c331914b"
 #define BLE_CHARACTERISTIC_UUID "beb5483e-36e1-4688-b7f5-ea07361b26a8"
@@ -1337,6 +1368,15 @@ void setup() {
     digitalWrite(HOUSE_PINS[i], LOW);
     houseLedState[i] = false;
   }
+
+#if IS_CROSSING_NODE
+  // Crossing sensors: reed (active-low) + HC-SR04 ultrasonic
+  pinMode(REED_PIN, INPUT_PULLUP);
+  pinMode(SR04_TRIG_PIN, OUTPUT);
+  digitalWrite(SR04_TRIG_PIN, LOW);
+  pinMode(SR04_ECHO_PIN, INPUT);
+  Serial.println("Crossing node: sensors armed");
+#endif
 
   setupOLED();
   setupWiFiAP();
