@@ -931,6 +931,17 @@ button{width:100%;padding:12px;border:none;border-radius:8px;font-weight:600;cur
   return html;
 }
 
+// Crossing state declared here so /api/status (below) can report it; the
+// definitions live in the crossing section near loop(). isOwnedChannel() is
+// defined on all nodes (returns false where the crossing macros aren't set).
+#if IS_CROSSING_NODE
+enum CrossingState { XING_IDLE, XING_ACTIVE, XING_CLEARING };
+extern CrossingState gXingState;
+extern bool gOccupied;
+extern float lastDistanceCm;
+#endif
+bool isOwnedChannel(int ch);
+
 void setupWebServer() {
   server.on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
     request->send(200, "text/html", getWebPage());
@@ -947,7 +958,7 @@ void setupWebServer() {
   });
 
   server.on("/api/status", HTTP_GET, [](AsyncWebServerRequest *request) {
-    StaticJsonDocument<512> doc;
+    StaticJsonDocument<768> doc;
     doc["device"] = deviceName;
     doc["uptime"] = (millis() - bootTime) / 1000;
     doc["heap_free"] = ESP.getFreeHeap();
@@ -960,6 +971,18 @@ void setupWebServer() {
     doc["led_count"] = HOUSE_LED_COUNT;
     JsonArray leds = doc.createNestedArray("leds");
     for (int i = 0; i < HOUSE_LED_COUNT; i++) leds.add(houseLedState[i]);
+
+#if IS_CROSSING_NODE
+    JsonObject xing = doc.createNestedObject("crossing");
+    xing["occupied"] = gOccupied;
+    xing["state"] = (int)gXingState;
+    xing["distance_cm"] = lastDistanceCm;
+    xing["flashing"] = (gXingState != XING_IDLE);
+#endif
+#if HAS_SIGNAL
+    JsonObject sig = doc.createNestedObject("signal");
+    sig["red"] = (gXingState != XING_IDLE);
+#endif
 
     String json;
     serializeJson(doc, json);
@@ -1034,6 +1057,10 @@ void setupWebServer() {
     int n = idxStr.toInt();
     if (n < 0 || n >= HOUSE_LED_COUNT) {
       request->send(400, "application/json", "{\"error\":\"led index out of range\"}");
+      return;
+    }
+    if (isOwnedChannel(n)) {
+      request->send(409, "application/json", "{\"error\":\"channel owned by crossing/signal\"}");
       return;
     }
     String state = uri.substring(firstSlash + 1);
@@ -1426,8 +1453,8 @@ bool isOccupied() {
   return reedActive || rangeActive;
 }
 
-enum CrossingState { XING_IDLE, XING_ACTIVE, XING_CLEARING };
 CrossingState gXingState = XING_IDLE;
+bool gOccupied = false;            // cached occupancy (reported by /api/status)
 unsigned long xingClearMs = 0;     // when the section last went clear (CLEARING)
 unsigned long xingFlashMs = 0;     // last flash toggle
 bool xingPhase = false;
@@ -1442,6 +1469,7 @@ void setChannel(int ch, bool on) {
 // local sensors — no network, so it works with the Pi/WiFi down.
 void updateCrossing() {
   bool occ = isOccupied();
+  gOccupied = occ;
 
   switch (gXingState) {
     case XING_IDLE:
@@ -1474,6 +1502,18 @@ void updateCrossing() {
 #endif
 }
 #endif  // IS_CROSSING_NODE
+
+// Channels the crossing/signal state machine owns — Pi writes to these are rejected.
+bool isOwnedChannel(int ch) {
+#if IS_CROSSING_NODE
+  if (ch == XING_CH_A || ch == XING_CH_B) return true;
+#endif
+#if HAS_SIGNAL
+  if (ch == SIG_RED_CH || ch == SIG_GREEN_CH) return true;
+#endif
+  (void)ch;
+  return false;
+}
 
 void loop() {
   // Clean up old WebSocket clients
