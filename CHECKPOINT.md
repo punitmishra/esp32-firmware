@@ -28,7 +28,7 @@ The Pi is the brain; the ESP32s are the scenery edge.
 | Node-2 | 192.168.0.252 | RailCmd-Node-2 | Upper Level / Construction | Fire-station bay, Site floodlight, Crane warning, Site office, Emergency beacon, Barricade LED |
 | Node-3 | 192.168.0.253 | RailCmd-Node-3 | Lower Level / Mansion | Mansion porch, Mansion window, Police station, Police beacon, Coffee-shop sign, Garden lamp |
 | Node-4 | 192.168.0.254 | RailCmd-Node-4 | _TBD (headless LED)_ | 6 LED channels; zone/buildings to be defined on the Pi |
-| Node-5 | 192.168.0.255 | RailCmd-Node-5 | _TBD (headless LED)_ | 6 LED channels; zone/buildings to be defined on the Pi |
+| Node-5 | 192.168.0.249 | RailCmd-Node-5 | _TBD (headless LED)_ | 6 LED channels; .249 (not .255 — that's the /24 broadcast); zone/buildings TBD on the Pi |
 
 Nodes 1-3 are the display nodes; 4-5 are headless LED-only scenery nodes (run
 the same firmware — the OLED auto-detect skips rendering). The Pi
@@ -43,7 +43,7 @@ is a separate change in another session.
 | 1c:db:d4:c6:f6:10   | node2     | .252  | yes (working) | online ✅ |
 | 1c:db:d4:c5:ec:a8   | node3     | .253  | yes (working) | online ✅ |
 | 1c:db:d4:c6:da:74   | node4     | .254  | OLED attached but **I2C bus faulted/intermittent** → runs headless | online ✅ |
-| cc:8d:a2:bf:f5:34   | node5     | .255  | none    | **PENDING** — still carries old node2 firmware; reflash as node5 (avoid a .252 clash if powered on) |
+| cc:8d:a2:bf:f5:34   | node5     | .249  | none    | online ✅ (reflashed; .249 because .255 is the /24 broadcast) |
 
 **Known issue — slow boot on display nodes (~21s):** the boot animation's
 software-I2C `sendBuffer()` runs ~0.5s/call (weak I2C pull-ups / slow rise). The
@@ -144,7 +144,7 @@ pio run -t upload -e node1   # Node-1 .251 (display)
 pio run -t upload -e node2   # Node-2 .252 (display)
 pio run -t upload -e node3   # Node-3 .253 (display)
 pio run -t upload -e node4   # Node-4 .254 (headless LED)
-pio run -t upload -e node5   # Node-5 .255 (headless LED)
+pio run -t upload -e node5   # Node-5 .249 (headless LED)
 
 # Then OTA (same WiFi, no cable)
 pio run -t upload -e node1_ota
@@ -171,6 +171,10 @@ Serial monitor: `pio device monitor`
 
 ## Changelog since last checkpoint
 
+- **2026-11-30** — Fixed node5 static IP: it was `.255`, the /24 **broadcast** address, so
+  node5 was unreachable (the `250 + NODE_ID` scheme breaks at node5). Now **`.249`**.
+  Updated `main.cpp`, `platformio.ini` (`node5` + `node5_ota`), and docs; node5 reflashed
+  and confirmed online at `192.168.0.249`.
 - **2026-11-30** — **Autonomous railroad crossings on node2 & node3**
   (branch `feat/autonomous-crossing`). Each detects its own train locally — reed
   on **GPIO2** (`INPUT_PULLUP`, active-low) OR HC-SR04 on **GPIO20 (trig) / GPIO21
@@ -193,7 +197,7 @@ Serial monitor: `pio device monitor`
   See the board inventory table above for MAC↔node mapping. Confirmed display works
   on node1/2/3; boot is slow (~21s, software-I2C — see Known issue).
 - **2026-11-30** — Expanded to 5 nodes. Added `node4`/`node5` build envs (+ `_ota`)
-  and the `NODE_ID == 4/5` mapping in `main.cpp` (Node-4 → .254, Node-5 → .255;
+  and the `NODE_ID == 4/5` mapping in `main.cpp` (Node-4 → .254, Node-5 → .249;
   static IP = 192.168.0.(250 + NODE_ID)). Nodes 4-5 are headless LED-only scenery
   nodes running the same firmware. The Pi `train-controller` still only knows
   nodes 1-3 — adding 4-5 to its registry/zones is a separate change in another

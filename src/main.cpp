@@ -19,7 +19,8 @@
 #endif
 
 // Node names and static IPs. Nodes 1-3 are the display nodes; 4-5 are the
-// headless scenery/LED nodes. Static IP = 192.168.0.(250 + NODE_ID).
+// headless scenery/LED nodes. Static IP = 192.168.0.(250 + NODE_ID), except
+// node5 = .249 because 192.168.0.255 is the /24 broadcast address.
 #if NODE_ID == 1
   #define NODE_NAME "Node-1"
   #define STATIC_IP_LAST_OCTET 251
@@ -34,7 +35,7 @@
   #define STATIC_IP_LAST_OCTET 254
 #elif NODE_ID == 5
   #define NODE_NAME "Node-5"
-  #define STATIC_IP_LAST_OCTET 255
+  #define STATIC_IP_LAST_OCTET 249   // NOT 255: .255 is the /24 broadcast address
 #else
   #define NODE_NAME "Node-X"
   #define STATIC_IP_LAST_OCTET 250
