@@ -1388,6 +1388,45 @@ void setup() {
   Serial.println("=== Ready ===");
 }
 
+#if IS_CROSSING_NODE
+// ============== CROSSING (nodes 2 & 3) ==============
+float lastDistanceCm = -1.0f;      // last HC-SR04 reading (-1 = no echo)
+unsigned long lastPingMs = 0;
+int reedStable = HIGH;             // debounced reed level (HIGH = open)
+int reedLastRead = HIGH;
+unsigned long reedChangeMs = 0;
+
+// One HC-SR04 ping. Returns distance in cm, or -1.0 on echo timeout.
+// pulseIn blocks at most SR04_ECHO_TIMEOUT_US (~15 ms) when there is no echo.
+float readDistanceCm() {
+  digitalWrite(SR04_TRIG_PIN, LOW);
+  delayMicroseconds(2);
+  digitalWrite(SR04_TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(SR04_TRIG_PIN, LOW);
+  unsigned long us = pulseIn(SR04_ECHO_PIN, HIGH, SR04_ECHO_TIMEOUT_US);
+  if (us == 0) return -1.0f;       // no echo -> sensor absent/out of range
+  return us / 58.0f;               // µs -> cm
+}
+
+// Fused, debounced train detection: reed closed OR object within XING_OCCUPY_CM.
+// The ultrasonic ping is throttled to SR04_PING_MS; the reed is debounced.
+bool isOccupied() {
+  int r = digitalRead(REED_PIN);               // active-low: LOW = magnet/closed
+  if (r != reedLastRead) { reedLastRead = r; reedChangeMs = millis(); }
+  if (millis() - reedChangeMs >= REED_DEBOUNCE_MS) reedStable = r;
+  bool reedActive = (reedStable == LOW);
+
+  if (millis() - lastPingMs >= SR04_PING_MS) {
+    lastPingMs = millis();
+    lastDistanceCm = readDistanceCm();
+  }
+  bool rangeActive = (lastDistanceCm > 0.0f && lastDistanceCm < XING_OCCUPY_CM);
+
+  return reedActive || rangeActive;
+}
+#endif  // IS_CROSSING_NODE
+
 void loop() {
   // Clean up old WebSocket clients
   ws.cleanupClients();
