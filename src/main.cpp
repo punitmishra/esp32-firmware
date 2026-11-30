@@ -1465,6 +1465,13 @@ void updateCrossing() {
     setChannel(XING_CH_A, xingPhase);
     setChannel(XING_CH_B, !xingPhase);
   }
+
+#if HAS_SIGNAL
+  // Signal mast follows the crossing: RED while a train is in section, else GREEN.
+  bool trainPresent = (gXingState != XING_IDLE);
+  setChannel(SIG_RED_CH, trainPresent);
+  setChannel(SIG_GREEN_CH, !trainPresent);
+#endif
 }
 #endif  // IS_CROSSING_NODE
 
