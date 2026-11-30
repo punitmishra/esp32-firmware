@@ -171,6 +171,18 @@ Serial monitor: `pio device monitor`
 
 ## Changelog since last checkpoint
 
+- **2026-11-30** — v2 display **Phase 1** + **HC-SR04 pin fix** (crossing hardware
+  validated end-to-end). Phase 1: the boot animation, WiFi connect, and screen
+  transitions now **service the crossing while they block** (`busyWait()` ticks
+  `updateCrossing()` on crossing nodes instead of a dead `delay()`), closing the
+  ~21–31 s startup dead-zone; boot title `v1.0`→`v2`. HC-SR04 moved off the UART0
+  pins (GPIO20/21 can't be plain GPIO on this board) to **TRIG=GPIO8, ECHO=GPIO10**;
+  verified on node2 (distance reads, crossing triggers; readings <2 cm rejected as
+  trig/echo crosstalk). **Crossing nodes (node2/3) now have 5 LED channels**
+  (`HOUSE_PINS = {0,1,3,4,7}`; GPIO10 is the echo), and the **GPIO8 status LED is
+  gone** on them — `/api/status` `led_count: 5`, `/api/led` valid indices 0–4.
+  node1/4/5 unchanged (6 channels, status LED intact). node3's HC-SR04 still needs
+  rewiring to 8/10. **Pi-contract change** — see `docs/handoff/2026-11-30-firmware-reply-to-pi.md`.
 - **2026-11-30** — Fixed node5 static IP: it was `.255`, the /24 **broadcast** address, so
   node5 was unreachable (the `250 + NODE_ID` scheme breaks at node5). Now **`.249`**.
   Updated `main.cpp`, `platformio.ini` (`node5` + `node5_ota`), and docs; node5 reflashed

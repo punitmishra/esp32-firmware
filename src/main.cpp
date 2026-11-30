@@ -50,8 +50,8 @@
   #define XING_CH_A        0     // crossing red A  (HOUSE_PINS[0] = GPIO0)
   #define XING_CH_B        1     // crossing red B  (HOUSE_PINS[1] = GPIO1)
   #define REED_PIN         2     // reed, INPUT_PULLUP, active-low (GPIO2 is a strap pin)
-  #define SR04_TRIG_PIN    20    // HC-SR04 trigger
-  #define SR04_ECHO_PIN    21    // HC-SR04 echo (via 1k/2k divider -> 3.3V)
+  #define SR04_TRIG_PIN    8     // HC-SR04 trigger  (GPIO20/21 are UART0 serial; GPIO8 was the status LED)
+  #define SR04_ECHO_PIN    10    // HC-SR04 echo via 1k/2k divider -> 3.3V  (GPIO10 was LED ch5)
 #else
   #define IS_CROSSING_NODE 0
 #endif
@@ -99,9 +99,17 @@
 // Six pins free after the I²C + onboard LED + BOOT button. Order matters:
 // the index here is what /api/led/<n> addresses and must match the Pi API's
 // NODES[].buildings order.
+#if IS_CROSSING_NODE
+// Crossing nodes repurpose GPIO10 (old LED ch5) as the HC-SR04 ECHO, so they
+// drive 5 LED channels instead of 6. (GPIO8, the status LED, becomes TRIG.)
+#define HOUSE_LED_COUNT 5
+const uint8_t HOUSE_PINS[HOUSE_LED_COUNT] = { 0, 1, 3, 4, 7 };
+bool houseLedState[HOUSE_LED_COUNT] = { false, false, false, false, false };
+#else
 #define HOUSE_LED_COUNT 6
 const uint8_t HOUSE_PINS[HOUSE_LED_COUNT] = { 0, 1, 3, 4, 7, 10 };
 bool houseLedState[HOUSE_LED_COUNT] = { false, false, false, false, false, false };
+#endif
 
 // OLED offsets for 72x40 visible area
 const int X = 30;
@@ -331,14 +339,18 @@ class MyServerCallbacks : public BLEServerCallbacks {
   void onConnect(BLEServer* pServer) {
     bleClientConnected = true;
     bleClientCount++;
-    digitalWrite(LED_PIN, LOW);
+#if !IS_CROSSING_NODE
+    digitalWrite(LED_PIN, LOW);   // status LED; GPIO8 is the HC-SR04 TRIG on crossing nodes
+#endif
     Serial.println("BLE Client Connected");
   }
 
   void onDisconnect(BLEServer* pServer) {
     bleClientConnected = false;
     if (bleClientCount > 0) bleClientCount--;
+#if !IS_CROSSING_NODE
     digitalWrite(LED_PIN, HIGH);
+#endif
     Serial.println("BLE Client Disconnected");
     pServer->startAdvertising();
   }
@@ -639,6 +651,23 @@ void setupWebSocketServer() {
 }
 
 // ============== SETUP FUNCTIONS ==============
+#if IS_CROSSING_NODE
+void updateCrossing();  // defined in the crossing section below
+#endif
+
+// Crossing-aware wait: on crossing nodes, keep servicing the crossing while we
+// block (boot animation, WiFi connect, screen transition) so the flasher stays
+// live from power-on — this closes the startup dead-zone. On non-crossing nodes
+// it is a plain delay(), so their behaviour is unchanged.
+static void busyWait(unsigned long ms) {
+#if IS_CROSSING_NODE
+  unsigned long startMs = millis();
+  while (millis() - startMs < ms) { updateCrossing(); delay(2); }
+#else
+  delay(ms);
+#endif
+}
+
 void setupOLED() {
   Serial.println("Initializing OLED...");
 
@@ -699,7 +728,7 @@ void setupOLED() {
     }
 
     u8g2.sendBuffer();
-    delay(30);
+    busyWait(30);
   }
 
   // Show title with fade-in effect
@@ -708,7 +737,7 @@ void setupOLED() {
     u8g2.setFont(u8g2_font_6x10_tr);
     drawCentered(Y + 22, "RailCommand", 6);
     u8g2.setFont(u8g2_font_5x7_tr);
-    drawCentered(Y + 33, "v1.0", 5);
+    drawCentered(Y + 33, "v2", 5);
 
     // Draw decorative lines that grow
     int lineLen = frame * 12;
@@ -716,9 +745,9 @@ void setupOLED() {
     u8g2.drawHLine(X + 36 - lineLen/2, Y + 38, lineLen);
 
     u8g2.sendBuffer();
-    delay(80);
+    busyWait(80);
   }
-  delay(600);
+  busyWait(600);
 }
 
 void setupWiFiAP() {
@@ -778,7 +807,7 @@ void setupWiFiStation() {
         u8g2.sendBuffer();
       }
 
-      delay(500);
+      busyWait(500);
       Serial.print(".");
       attempts++;
     }
@@ -796,7 +825,7 @@ void setupWiFiStation() {
         u8g2.setFont(u8g2_font_5x7_tr);
         drawCentered(Y + 40, staIP.c_str(), 5);
         u8g2.sendBuffer();
-        delay(1000);
+        busyWait(1000);
       }
 
       setupWebSocketServer();
@@ -809,7 +838,7 @@ void setupWiFiStation() {
         u8g2.setFont(u8g2_font_6x10_tr);
         drawCentered(Y + 30, "Failed", 6);
         u8g2.sendBuffer();
-        delay(1000);
+        busyWait(1000);
       }
     }
   }
@@ -1359,10 +1388,10 @@ void drawTransition(int nextScreen) {
     u8g2.drawStr(X + (72 - nameLen) / 2 + offsetX, Y + 30, names[nextScreen]);
 
     u8g2.sendBuffer();
-    delay(40);
+    busyWait(40);
   }
 
-  delay(200);
+  busyWait(200);
 }
 
 void updateDisplay() {
@@ -1455,7 +1484,9 @@ bool isOccupied() {
     lastPingMs = millis();
     lastDistanceCm = readDistanceCm();
   }
-  bool rangeActive = (lastDistanceCm > 0.0f && lastDistanceCm < XING_OCCUPY_CM);
+  // HC-SR04 valid range starts at ~2cm; readings below that are trigger/echo
+  // crosstalk, not a real object, so ignore them.
+  bool rangeActive = (lastDistanceCm >= 2.0f && lastDistanceCm < XING_OCCUPY_CM);
 
   return reedActive || rangeActive;
 }
