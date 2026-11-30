@@ -171,6 +171,16 @@ Serial monitor: `pio device monitor`
 
 ## Changelog since last checkpoint
 
+- **2026-11-30** — v2 display **Phase 2 (polish) + Phase 3 (new screens)** + **heartbeat**,
+  merged (visually verified on node2). Heartbeat: `POST /api/esp32/status` now carries
+  `crossing`/`signal` so the Pi can drop its 1 s poll. Phase 2: fixed the bottom-row clip on
+  all screens (new layout constants), `drawCentered`/ellipsis via `getStrWidth`, a top-corner
+  status strip (WiFi/WS/BLE), render `weather.location`, rotate `schedule[]`, icon dedup.
+  Phase 3: a screen **registry** (indices 0–6 frozen for the Pi; extra screens cycle only when
+  `enabled()`), a **Crossing screen** (node2/3: flashing TRAIN IN SECTION + distance bar + node3
+  R/G), and a **rail-city weather** screen (display-only — shown only when the Pi sends `city_*`).
+  All 5 build, flash 88.1%. **Deferred: 2f hero font** (near the flash ceiling; needs a panel
+  session). node3 reflashed; **node1 pending** (its HW-I²C reflash + this, together, is the last step).
 - **2026-11-30** — v2 display **Phase 1** + **HC-SR04 pin fix** (crossing hardware
   validated end-to-end). Phase 1: the boot animation, WiFi connect, and screen
   transitions now **service the crossing while they block** (`busyWait()` ticks

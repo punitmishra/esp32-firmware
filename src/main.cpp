@@ -161,11 +161,8 @@ static const unsigned char icon_stats[] PROGMEM = {
 static const unsigned char icon_loco_r[] PROGMEM = {
   0x7E, 0xFF, 0xDB, 0x7E, 0x24
 };
-
-// Train moving left 8x5
-static const unsigned char icon_loco_l[] PROGMEM = {
-  0x7E, 0xFF, 0xDB, 0x7E, 0x24
-};
+// (icon_loco_l removed — this 8px loco bitmap is horizontally symmetric, so the
+//  same bytes serve both directions; see drawAnimatedTrain.)
 
 // Smoke puff 4x3
 #define ICON_SMOKE_W 4
@@ -284,6 +281,8 @@ struct WeatherInfo {
 NewsItem news[3] = {0};
 int newsCount = 0;
 WeatherInfo weather = {0};
+WeatherInfo cityWeather = {0};   // rail-city (in-universe) weather from the Pi — display-only
+bool cityWeatherValid = false;   // true once the Pi sends a city_* field
 
 // ============== STATE ==============
 String deviceName;
@@ -311,6 +310,16 @@ unsigned long lastScreenCycle = 0;
 const unsigned long SCREEN_CYCLE_INTERVAL = 4000;  // 4 seconds for most screens
 const unsigned long NEWS_WEATHER_INTERVAL = 6000;  // 6 seconds for news/weather
 int animFrame = 0;
+
+// Crossing state — defined in the crossing section near loop(), declared early
+// so sendStatusToAPI(), /api/status, and the crossing screen can all read it.
+#if IS_CROSSING_NODE
+enum CrossingState { XING_IDLE, XING_ACTIVE, XING_CLEARING };
+extern CrossingState gXingState;
+extern bool gOccupied;
+extern float lastDistanceCm;
+extern bool xingPhase;
+#endif
 
 // ============== DRAWING HELPERS ==============
 void drawSignalBars(int x, int y, int level) {
@@ -484,6 +493,13 @@ void handleWebSocketMessage(uint8_t* payload, size_t length) {
     weather.tempC = doc["temp"] | 0;
     weather.humidity = doc["humidity"] | 0;
     strncpy(weather.location, doc["location"] | "", sizeof(weather.location) - 1);
+    if (doc.containsKey("city_temp") || doc.containsKey("city_condition")) {
+      cityWeather.tempC = doc["city_temp"] | 0;
+      cityWeather.humidity = doc["city_humidity"] | 0;
+      strlcpy(cityWeather.condition, doc["city_condition"] | "clear", sizeof(cityWeather.condition));
+      strlcpy(cityWeather.location, doc["city_name"] | "Rail City", sizeof(cityWeather.location));
+      cityWeatherValid = true;
+    }
     Serial.println("[WS] Updated weather");
   }
   else if (strcmp(type, "command") == 0) {
@@ -502,7 +518,7 @@ void sendStatusToAPI() {
 
   String url = String("http://") + API_HOST + ":" + API_PORT + "/api/esp32/status";
 
-  StaticJsonDocument<512> doc;
+  StaticJsonDocument<768> doc;
   doc["device"] = deviceName;
   doc["ip"] = staIP;
   doc["uptime"] = (millis() - bootTime) / 1000;
@@ -511,6 +527,19 @@ void sendStatusToAPI() {
   doc["screen"] = currentScreen;
   doc["ble_clients"] = bleClientCount;
   doc["ws_connected"] = wsConnected;
+
+#if IS_CROSSING_NODE
+  // Push crossing/signal state in the heartbeat so the Pi can stop polling /api/status.
+  JsonObject xing = doc.createNestedObject("crossing");
+  xing["occupied"] = gOccupied;
+  xing["state"] = (int)gXingState;
+  xing["distance_cm"] = lastDistanceCm;
+  xing["flashing"] = (gXingState != XING_IDLE);
+#endif
+#if HAS_SIGNAL
+  JsonObject sig = doc.createNestedObject("signal");
+  sig["red"] = (gXingState != XING_IDLE);
+#endif
 
   String payload;
   serializeJson(doc, payload);
@@ -570,12 +599,20 @@ void fetchWeatherHTTP() {
 
   if (httpCode == HTTP_CODE_OK) {
     String payload = http.getString();
-    StaticJsonDocument<256> doc;
+    StaticJsonDocument<384> doc;
     if (deserializeJson(doc, payload) == DeserializationError::Ok) {
       strlcpy(weather.condition, doc["condition"] | "unknown", sizeof(weather.condition));
       weather.tempC = doc["temp"] | 0;
       weather.humidity = doc["humidity"] | 0;
       strlcpy(weather.location, doc["location"] | "Unknown", sizeof(weather.location));
+      // Optional rail-city (in-universe) weather, provided by the Pi. Display-only.
+      if (doc.containsKey("city_temp") || doc.containsKey("city_condition")) {
+        cityWeather.tempC = doc["city_temp"] | 0;
+        cityWeather.humidity = doc["city_humidity"] | 0;
+        strlcpy(cityWeather.condition, doc["city_condition"] | "clear", sizeof(cityWeather.condition));
+        strlcpy(cityWeather.location, doc["city_name"] | "Rail City", sizeof(cityWeather.location));
+        cityWeatherValid = true;
+      }
       Serial.printf("[HTTP] Weather: %d°C, %s\n", weather.tempC, weather.condition);
     }
   }
@@ -967,15 +1004,8 @@ button{width:100%;padding:12px;border:none;border-radius:8px;font-weight:600;cur
   return html;
 }
 
-// Crossing state declared here so /api/status (below) can report it; the
-// definitions live in the crossing section near loop(). isOwnedChannel() is
-// defined on all nodes (returns false where the crossing macros aren't set).
-#if IS_CROSSING_NODE
-enum CrossingState { XING_IDLE, XING_ACTIVE, XING_CLEARING };
-extern CrossingState gXingState;
-extern bool gOccupied;
-extern float lastDistanceCm;
-#endif
+// isOwnedChannel() is defined on all nodes (returns false where the crossing
+// macros aren't set). The crossing-state externs are declared up near the globals.
 bool isOwnedChannel(int ch);
 
 void setupWebServer() {
@@ -1126,11 +1156,8 @@ void setupWebServer() {
 // ============== ANIMATION HELPERS ==============
 void drawAnimatedTrain(int x, int y, bool forward, int speed) {
   // Draw train icon based on direction
-  if (forward) {
-    u8g2.drawXBMP(x, y, ICON_LOCO_W, ICON_LOCO_H, icon_loco_r);
-  } else {
-    u8g2.drawXBMP(x, y, ICON_LOCO_W, ICON_LOCO_H, icon_loco_l);
-  }
+  (void)forward;  // symmetric bitmap: same bytes both directions
+  u8g2.drawXBMP(x, y, ICON_LOCO_W, ICON_LOCO_H, icon_loco_r);
 
   // Animated smoke puffs when moving
   if (speed > 0) {
@@ -1187,150 +1214,163 @@ void drawScrollingText(int x, int y, const char* text, int maxWidth) {
 }
 
 // ============== DISPLAY SCREENS ==============
-// Helper to center text
+// Visible-band row baselines (abs 12-52). Nothing may draw below LINE2_Y=Y+40.
+#define ICON_Y   (Y + 2)
+#define TITLE_Y  (Y + 24)
+#define LINE1_Y  (Y + 32)
+#define LINE2_Y  (Y + 40)
+#define MSG_Y    (Y + 30)   // single centered message (no second line)
+#define BAND_W   72         // visible width
+
+// Center text in the 72px band, measuring the ACTIVE font (charWidth ignored,
+// kept for call-site compatibility — fixes misalignment with non-5px fonts).
 void drawCentered(int y, const char* text, int charWidth) {
-  int textWidth = strlen(text) * charWidth;
-  int xPos = X + (72 - textWidth) / 2;
+  (void)charWidth;
+  int xPos = X + (BAND_W - u8g2.getStrWidth(text)) / 2;
   u8g2.drawStr(xPos, y, text);
 }
 
+// Truncate s in place with a trailing ".." so it fits maxPx in the active font.
+// Caller's buffer must have room for the two dots (all our call sites do).
+void fitEllipsis(char* s, int maxPx) {
+  if (u8g2.getStrWidth(s) <= maxPx) return;
+  for (int n = strlen(s); n > 1; n--) {
+    s[n - 1] = '\0';
+    char t[40];
+    snprintf(t, sizeof(t), "%s..", s);
+    if (u8g2.getStrWidth(t) <= maxPx) { s[n - 1] = '.'; s[n] = '.'; s[n + 1] = '\0'; return; }
+  }
+}
+
 void drawWiFiScreen() {
-  // Layout: icon Y+12, title Y+30, content Y+38/Y+46
-  u8g2.drawXBMP(X + 36 - ICON_WIFI_W/2, Y + 12, ICON_WIFI_W, ICON_WIFI_H, icon_wifi);
+  u8g2.drawXBMP(X + 36 - ICON_WIFI_W/2, ICON_Y, ICON_WIFI_W, ICON_WIFI_H, icon_wifi);
 
   u8g2.setFont(u8g2_font_6x10_tr);
-  drawCentered(Y + 30, "WiFi", 6);
+  drawCentered(TITLE_Y, "WiFi", 6);
 
+  u8g2.setFont(u8g2_font_5x7_tr);
   if (staConnected) {
-    u8g2.setFont(u8g2_font_5x7_tr);
-    drawCentered(Y + 38, staIP.c_str(), 5);
-    drawCentered(Y + 46, wsConnected ? "Online" : "Offline", 5);
+    drawCentered(LINE1_Y, staIP.c_str(), 5);
+    drawCentered(LINE2_Y, wsConnected ? "Online" : "Offline", 5);
+  } else if (staSSID.length() > 0) {
+    String dots = "";
+    for (int i = 0; i < (animFrame / 8) % 4; i++) dots += ".";
+    drawCentered(MSG_Y, ("Connect" + dots).c_str(), 5);
   } else {
-    u8g2.setFont(u8g2_font_5x7_tr);
-    if (staSSID.length() > 0) {
-      String dots = "";
-      for (int i = 0; i < (animFrame / 8) % 4; i++) dots += ".";
-      drawCentered(Y + 40, ("Connect" + dots).c_str(), 5);
-    } else {
-      drawCentered(Y + 40, "Not setup", 5);
-    }
+    drawCentered(MSG_Y, "Not setup", 5);
   }
 }
 
 void drawBLEScreen() {
-  u8g2.drawXBMP(X + 36 - ICON_BLE_W/2, Y + 12, ICON_BLE_W, ICON_BLE_H, icon_ble);
+  u8g2.drawXBMP(X + 36 - ICON_BLE_W/2, ICON_Y, ICON_BLE_W, ICON_BLE_H, icon_ble);
 
   u8g2.setFont(u8g2_font_6x10_tr);
-  drawCentered(Y + 30, "Bluetooth", 6);
+  drawCentered(TITLE_Y, "Bluetooth", 6);
 
   u8g2.setFont(u8g2_font_5x7_tr);
-  drawCentered(Y + 38, deviceName.substring(8).c_str(), 5);  // "RailCmd-" is 8 chars (7 left a stray '-')
+  drawCentered(LINE1_Y, deviceName.substring(8).c_str(), 5);  // strip "RailCmd-" (8 chars)
 
   if (bleClientConnected) {
     char buf[16];
     snprintf(buf, sizeof(buf), "%d paired", bleClientCount);
-    drawCentered(Y + 46, buf, 5);
+    drawCentered(LINE2_Y, buf, 5);
   } else {
-    drawCentered(Y + 46, "Discoverable", 5);
+    drawCentered(LINE2_Y, "Discoverable", 5);
   }
 }
 
 void drawTrainScreen() {
-  u8g2.drawXBMP(X + 36 - ICON_TRAIN_W/2, Y + 12, ICON_TRAIN_W, ICON_TRAIN_H, icon_train);
+  u8g2.drawXBMP(X + 36 - ICON_TRAIN_W/2, ICON_Y, ICON_TRAIN_W, ICON_TRAIN_H, icon_train);
 
   u8g2.setFont(u8g2_font_6x10_tr);
   char header[16];
   snprintf(header, sizeof(header), "Trains (%d)", trainCount);
-  drawCentered(Y + 30, header, 6);
+  drawCentered(TITLE_Y, header, 6);
 
   u8g2.setFont(u8g2_font_5x7_tr);
 
   if (trainCount == 0) {
-    drawCentered(Y + 40, "No active", 5);
+    drawCentered(MSG_Y, "No active", 5);
   } else {
+    char line[24];
     bool fwd = strcmp(trains[0].direction, "forward") == 0;
-    char line[20];
     snprintf(line, sizeof(line), "%s %s %d%%", fwd ? ">>" : "<<", trains[0].name, trains[0].speed);
-    if (strlen(line) > 14) line[14] = '\0';
-    drawCentered(Y + 38, line, 5);
+    fitEllipsis(line, BAND_W);
+    drawCentered(LINE1_Y, line, 5);
 
     if (trainCount > 1) {
       fwd = strcmp(trains[1].direction, "forward") == 0;
       snprintf(line, sizeof(line), "%s %s %d%%", fwd ? ">>" : "<<", trains[1].name, trains[1].speed);
-      if (strlen(line) > 14) line[14] = '\0';
-      drawCentered(Y + 46, line, 5);
+      fitEllipsis(line, BAND_W);
+      drawCentered(LINE2_Y, line, 5);
     }
   }
 }
 
 void drawScheduleScreen() {
-  u8g2.drawXBMP(X + 36 - ICON_CLOCK_W/2, Y + 12, ICON_CLOCK_W, ICON_CLOCK_H, icon_clock);
+  u8g2.drawXBMP(X + 36 - ICON_CLOCK_W/2, ICON_Y, ICON_CLOCK_W, ICON_CLOCK_H, icon_clock);
 
   u8g2.setFont(u8g2_font_6x10_tr);
-  drawCentered(Y + 30, "Schedule", 6);
+  drawCentered(TITLE_Y, "Schedule", 6);
 
   u8g2.setFont(u8g2_font_5x7_tr);
 
   if (scheduleCount == 0) {
-    drawCentered(Y + 40, "No departures", 5);
+    drawCentered(MSG_Y, "No departures", 5);
   } else {
-    char line[20];
-    snprintf(line, sizeof(line), "%s %s", schedule[0].time, schedule[0].destination);
-    if (strlen(line) > 14) line[14] = '\0';
-    drawCentered(Y + 38, line, 5);
+    int idx = (millis() / 4000) % scheduleCount;  // rotate through all entries
+    char line[24];
+    snprintf(line, sizeof(line), "%s %s", schedule[idx].time, schedule[idx].destination);
+    fitEllipsis(line, BAND_W);
+    drawCentered(LINE1_Y, line, 5);
 
-    snprintf(line, sizeof(line), "Platform %d", schedule[0].platform);
-    drawCentered(Y + 46, line, 5);
+    snprintf(line, sizeof(line), "Plat %d  (%d/%d)", schedule[idx].platform, idx + 1, scheduleCount);
+    drawCentered(LINE2_Y, line, 5);
   }
 }
 
 void drawStatsScreen() {
-  u8g2.drawXBMP(X + 36 - ICON_STATS_W/2, Y + 12, ICON_STATS_W, ICON_STATS_H, icon_stats);
+  u8g2.drawXBMP(X + 36 - ICON_STATS_W/2, ICON_Y, ICON_STATS_W, ICON_STATS_H, icon_stats);
 
   u8g2.setFont(u8g2_font_6x10_tr);
-  drawCentered(Y + 30, "System", 6);
+  drawCentered(TITLE_Y, "System", 6);
 
   u8g2.setFont(u8g2_font_5x7_tr);
 
   int memPercent = 100 - (ESP.getFreeHeap() * 100 / 327680);
   char buf[20];
   snprintf(buf, sizeof(buf), "Memory: %d%%", memPercent);
-  drawCentered(Y + 38, buf, 5);
+  drawCentered(LINE1_Y, buf, 5);
 
   unsigned long up = (millis() - bootTime) / 1000;
   snprintf(buf, sizeof(buf), "Up %02lu:%02lu:%02lu", up/3600, (up%3600)/60, up%60);
-  drawCentered(Y + 46, buf, 5);
+  drawCentered(LINE2_Y, buf, 5);
 }
 
 void drawNewsScreen() {
-  u8g2.drawXBMP(X + 36 - ICON_NEWS_W/2, Y + 12, ICON_NEWS_W, ICON_NEWS_H, icon_news);
+  u8g2.drawXBMP(X + 36 - ICON_NEWS_W/2, ICON_Y, ICON_NEWS_W, ICON_NEWS_H, icon_news);
 
   u8g2.setFont(u8g2_font_6x10_tr);
-  drawCentered(Y + 30, "News", 6);
+  drawCentered(TITLE_Y, "News", 6);
 
+  u8g2.setFont(u8g2_font_5x7_tr);
   if (newsCount == 0) {
-    u8g2.setFont(u8g2_font_5x7_tr);
-    drawCentered(Y + 40, "No headlines", 5);
+    drawCentered(MSG_Y, "No headlines", 5);
   } else {
-    u8g2.setFont(u8g2_font_5x7_tr);
-
     int newsIdx = (millis() / 4000) % newsCount;
-    int headlineLen = strlen(news[newsIdx].headline);
-
-    if (headlineLen <= 14) {
-      drawCentered(Y + 38, news[newsIdx].headline, 5);
+    int w = u8g2.getStrWidth(news[newsIdx].headline);
+    if (w <= BAND_W) {
+      drawCentered(LINE1_Y, news[newsIdx].headline, 5);
     } else {
-      int totalScroll = (headlineLen - 13) * 5;
+      int totalScroll = w - BAND_W;
       int scrollPx = (animFrame * 2) % (totalScroll + 60);
       int offset = scrollPx > 30 ? scrollPx - 30 : 0;
       if (offset > totalScroll) offset = totalScroll;
-
-      u8g2.setClipWindow(X + 2, Y + 31, X + 70, Y + 42);
-      u8g2.drawStr(X + 2 - offset, Y + 38, news[newsIdx].headline);
+      u8g2.setClipWindow(X + 1, LINE1_Y - 7, X + 71, LINE1_Y + 2);
+      u8g2.drawStr(X + 1 - offset, LINE1_Y, news[newsIdx].headline);
       u8g2.setMaxClipWindow();
     }
-
-    drawCentered(Y + 46, news[newsIdx].source, 5);
+    drawCentered(LINE2_Y, news[newsIdx].source, 5);
   }
 }
 
@@ -1340,58 +1380,141 @@ void drawWeatherScreen() {
                   strstr(weather.condition, "sun") != NULL);
 
   if (isSunny) {
-    u8g2.drawXBMP(X + 36 - ICON_SUN_W/2, Y + 12, ICON_SUN_W, ICON_SUN_H, icon_sun);
+    u8g2.drawXBMP(X + 36 - ICON_SUN_W/2, ICON_Y, ICON_SUN_W, ICON_SUN_H, icon_sun);
   } else {
-    u8g2.drawXBMP(X + 36 - ICON_CLOUD_W/2, Y + 12, ICON_CLOUD_W, ICON_CLOUD_H, icon_cloud);
+    u8g2.drawXBMP(X + 36 - ICON_CLOUD_W/2, ICON_Y, ICON_CLOUD_W, ICON_CLOUD_H, icon_cloud);
   }
 
   u8g2.setFont(u8g2_font_6x10_tr);
-  drawCentered(Y + 30, "Weather", 6);
+  // 2e: render the fetched location (previously never drawn); fall back to "Weather".
+  drawCentered(TITLE_Y, weather.location[0] ? weather.location : "Weather", 6);
 
   u8g2.setFont(u8g2_font_5x7_tr);
 
   if (weather.tempC == 0 && weather.humidity == 0 && strcmp(weather.condition, "unknown") == 0) {
-    drawCentered(Y + 40, "Loading...", 5);
+    drawCentered(MSG_Y, "Loading...", 5);
   } else {
     char buf[20];
     snprintf(buf, sizeof(buf), "%dC  %d%%", weather.tempC, weather.humidity);
-    drawCentered(Y + 38, buf, 5);
-    drawCentered(Y + 46, weather.condition, 5);
+    drawCentered(LINE1_Y, buf, 5);
+    drawCentered(LINE2_Y, weather.condition, 5);
   }
+}
+
+#if IS_CROSSING_NODE
+// --- v2 Phase 3b: crossing status screen. Read-only on the crossing globals;
+// never calls or gates updateCrossing(). ---
+void drawCrossingScreen() {
+  bool active = (gXingState != XING_IDLE);
+  u8g2.setFont(u8g2_font_6x10_tr);
+  if (active) {
+    if (xingPhase) {                       // flashing banner synced to the flasher
+      u8g2.drawBox(X, Y + 1, BAND_W, 13);
+      u8g2.setDrawColor(0);
+      drawCentered(Y + 11, "TRAIN", 6);
+      u8g2.setDrawColor(1);
+    } else {
+      drawCentered(Y + 11, "TRAIN", 6);
+    }
+    drawCentered(TITLE_Y, "IN SECTION", 6);
+  } else {
+    drawCentered(Y + 11, "Crossing", 6);
+    drawCentered(TITLE_Y, "clear", 6);
+  }
+  u8g2.setFont(u8g2_font_5x7_tr);
+  char buf[16];
+  if (lastDistanceCm >= 0.0f) snprintf(buf, sizeof(buf), "%d cm", (int)lastDistanceCm);
+  else                        snprintf(buf, sizeof(buf), "no echo");
+  drawCentered(LINE1_Y, buf, 5);
+  int pct = 0;                             // distance bar: full when close, empty >=40cm
+  if (lastDistanceCm >= 2.0f) { int d = (int)lastDistanceCm; pct = d >= 40 ? 0 : (100 - d * 100 / 40); }
+  drawProgressBar(X + 8, Y + 34, BAND_W - 16, pct);
+#if HAS_SIGNAL
+  if (active) u8g2.drawDisc(X + BAND_W - 5, Y + 6, 3);   // filled = RED
+  else        u8g2.drawCircle(X + BAND_W - 5, Y + 6, 3); // hollow = GREEN
+#endif
+}
+bool crossingScreenEnabled() { return true; }
+#endif
+
+// --- v2 Phase 3c: rail-city (in-universe) weather. Pi-provided, display-only. ---
+void drawCityWeatherScreen() {
+  u8g2.drawXBMP(X + 36 - ICON_CLOUD_W/2, ICON_Y, ICON_CLOUD_W, ICON_CLOUD_H, icon_cloud);
+  u8g2.setFont(u8g2_font_6x10_tr);
+  drawCentered(TITLE_Y, cityWeather.location[0] ? cityWeather.location : "Rail City", 6);
+  u8g2.setFont(u8g2_font_5x7_tr);
+  char buf[20];
+  snprintf(buf, sizeof(buf), "%dC  %d%%", cityWeather.tempC, cityWeather.humidity);
+  drawCentered(LINE1_Y, buf, 5);
+  drawCentered(LINE2_Y, cityWeather.condition[0] ? cityWeather.condition : "clear", 5);
+}
+bool cityWeatherEnabled() { return cityWeatherValid; }
+
+// --- v2 Phase 3a: screen registry. Indices 0-6 are FROZEN (the Pi sets
+// currentScreen 0-6 over WS and reads it back); appended screens (>=7) are
+// cycled locally only when enabled() returns true, never set by the Pi. ---
+struct Screen {
+  void (*draw)();
+  const char* name;
+  const unsigned char* icon;
+  uint8_t iconW, iconH;
+  unsigned long dwellMs;
+  bool (*enabled)();   // nullptr => always enabled
+};
+
+const Screen SCREENS[] = {
+  { drawWiFiScreen,     "WiFi",     icon_wifi,  ICON_WIFI_W,  ICON_WIFI_H,  SCREEN_CYCLE_INTERVAL, nullptr },
+  { drawBLEScreen,      "BLE",      icon_ble,   ICON_BLE_W,   ICON_BLE_H,   SCREEN_CYCLE_INTERVAL, nullptr },
+  { drawTrainScreen,    "Trains",   icon_train, ICON_TRAIN_W, ICON_TRAIN_H, SCREEN_CYCLE_INTERVAL, nullptr },
+  { drawScheduleScreen, "Schedule", icon_clock, ICON_CLOCK_W, ICON_CLOCK_H, SCREEN_CYCLE_INTERVAL, nullptr },
+  { drawStatsScreen,    "Stats",    icon_stats, ICON_STATS_W, ICON_STATS_H, SCREEN_CYCLE_INTERVAL, nullptr },
+  { drawNewsScreen,     "News",     icon_news,  ICON_NEWS_W,  ICON_NEWS_H,  NEWS_WEATHER_INTERVAL, nullptr },
+  { drawWeatherScreen,  "Weather",  icon_sun,   ICON_SUN_W,   ICON_SUN_H,   NEWS_WEATHER_INTERVAL, nullptr },
+  // ---- indices 0-6 FROZEN above (Pi contract); appended screens below ----
+#if IS_CROSSING_NODE
+  { drawCrossingScreen, "Crossing", icon_train, ICON_TRAIN_W, ICON_TRAIN_H, SCREEN_CYCLE_INTERVAL, crossingScreenEnabled },
+#endif
+  { drawCityWeatherScreen, "RailCity", icon_cloud, ICON_CLOUD_W, ICON_CLOUD_H, NEWS_WEATHER_INTERVAL, cityWeatherEnabled },
+};
+#define SCREEN_COUNT ((int)(sizeof(SCREENS) / sizeof(SCREENS[0])))
+
+// Next cycle-eligible screen after cur (skips disabled appended screens).
+int nextEnabledScreen(int cur) {
+  for (int i = 1; i <= SCREEN_COUNT; i++) {
+    int c = (cur + i) % SCREEN_COUNT;
+    if (!SCREENS[c].enabled || SCREENS[c].enabled()) return c;
+  }
+  return cur;
 }
 
 void drawTransition(int nextScreen) {
   if (!displayPresent) return;
-  const char* names[] = {"WiFi", "BLE", "Trains", "Schedule", "Stats", "News", "Weather"};
+  if (nextScreen < 0 || nextScreen >= SCREEN_COUNT) return;
+  const Screen& s = SCREENS[nextScreen];
   int centerX = X + 36;
-
-  // Animated transition - slide in from right
-  for (int frame = 0; frame < 6; frame++) {
+  for (int frame = 0; frame < 6; frame++) {   // slide in from right
     u8g2.clearBuffer();
-
     int offsetX = (5 - frame) * 15;
-    int iconY = Y + 12;
-
     int ix = centerX + offsetX;
-    switch (nextScreen) {
-      case 0: u8g2.drawXBMP(ix - ICON_WIFI_W/2, iconY, ICON_WIFI_W, ICON_WIFI_H, icon_wifi); break;
-      case 1: u8g2.drawXBMP(ix - ICON_BLE_W/2, iconY, ICON_BLE_W, ICON_BLE_H, icon_ble); break;
-      case 2: u8g2.drawXBMP(ix - ICON_TRAIN_W/2, iconY, ICON_TRAIN_W, ICON_TRAIN_H, icon_train); break;
-      case 3: u8g2.drawXBMP(ix - ICON_CLOCK_W/2, iconY, ICON_CLOCK_W, ICON_CLOCK_H, icon_clock); break;
-      case 4: u8g2.drawXBMP(ix - ICON_STATS_W/2, iconY, ICON_STATS_W, ICON_STATS_H, icon_stats); break;
-      case 5: u8g2.drawXBMP(ix - ICON_NEWS_W/2, iconY, ICON_NEWS_W, ICON_NEWS_H, icon_news); break;
-      case 6: u8g2.drawXBMP(ix - ICON_SUN_W/2, iconY, ICON_SUN_W, ICON_SUN_H, icon_sun); break;
-    }
-
+    if (s.icon) u8g2.drawXBMP(ix - s.iconW / 2, ICON_Y, s.iconW, s.iconH, s.icon);
     u8g2.setFont(u8g2_font_6x10_tr);
-    int nameLen = strlen(names[nextScreen]) * 6;
-    u8g2.drawStr(X + (72 - nameLen) / 2 + offsetX, Y + 30, names[nextScreen]);
-
+    u8g2.drawStr(X + (BAND_W - u8g2.getStrWidth(s.name)) / 2 + offsetX, TITLE_Y, s.name);
     u8g2.sendBuffer();
     busyWait(40);
   }
-
   busyWait(200);
+}
+
+// v2 Phase 2c: persistent status strip in the top corners (abs y12-20). The
+// centered screen icon sits between the corners, so they don't collide; screens
+// that own the top (the crossing banner) simply overdraw it. Revives
+// drawSignalBars (WiFi) + drawPulsingDot (WS link).
+void drawStatusStrip() {
+  int rssi = staConnected ? WiFi.RSSI() : -127;
+  int level = !staConnected ? 0 : rssi > -60 ? 4 : rssi > -70 ? 3 : rssi > -78 ? 2 : 1;
+  drawSignalBars(X + 1, Y + 0, level);                      // left corner: WiFi signal
+  drawPulsingDot(X + BAND_W - 3, Y + 4, wsConnected);       // right corner: WS link
+  if (bleClientConnected) u8g2.drawBox(X + BAND_W - 13, Y + 2, 4, 5);  // BLE paired marker
 }
 
 void updateDisplay() {
@@ -1399,15 +1522,9 @@ void updateDisplay() {
   u8g2.clearBuffer();
   animFrame = (animFrame + 1) % 60;
 
-  switch (currentScreen) {
-    case 0: drawWiFiScreen(); break;
-    case 1: drawBLEScreen(); break;
-    case 2: drawTrainScreen(); break;
-    case 3: drawScheduleScreen(); break;
-    case 4: drawStatsScreen(); break;
-    case 5: drawNewsScreen(); break;
-    case 6: drawWeatherScreen(); break;
-  }
+  drawStatusStrip();
+  if (currentScreen >= 0 && currentScreen < SCREEN_COUNT && SCREENS[currentScreen].draw)
+    SCREENS[currentScreen].draw();
 
   u8g2.sendBuffer();
 }
@@ -1584,19 +1701,19 @@ void loop() {
   if (digitalRead(BOOT_BTN) == LOW && millis() - lastButtonPress > 300) {
     lastButtonPress = millis();
     lastScreenCycle = millis();  // Reset auto-cycle timer
-    int nextScreen = (currentScreen + 1) % TOTAL_SCREENS;
+    int nextScreen = nextEnabledScreen(currentScreen);
     drawTransition(nextScreen);
     currentScreen = nextScreen;
     Serial.printf("Screen: %d\n", currentScreen);
   }
 
-  // Auto-cycle screens - longer pause on news (5) and weather (6)
-  unsigned long cycleInterval = (currentScreen == 5 || currentScreen == 6)
-    ? NEWS_WEATHER_INTERVAL : SCREEN_CYCLE_INTERVAL;
+  // Auto-cycle screens — per-screen dwell from the registry
+  unsigned long cycleInterval = (currentScreen >= 0 && currentScreen < SCREEN_COUNT)
+    ? SCREENS[currentScreen].dwellMs : SCREEN_CYCLE_INTERVAL;
 
   if (millis() - lastScreenCycle > cycleInterval) {
     lastScreenCycle = millis();
-    int nextScreen = (currentScreen + 1) % TOTAL_SCREENS;
+    int nextScreen = nextEnabledScreen(currentScreen);
     drawTransition(nextScreen);
     currentScreen = nextScreen;
   }
