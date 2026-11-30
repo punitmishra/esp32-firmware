@@ -35,6 +35,21 @@ the same firmware — the OLED auto-detect skips rendering). The Pi
 `train-controller` still only knows nodes 1-3; adding 4-5 to its registry/zones
 is a separate change in another session.
 
+### Board inventory (physical → node), as of 2026-11-30
+
+| ESP32-C3 MAC        | Flashed as | IP    | Display | Status |
+|---------------------|-----------|-------|---------|--------|
+| 1c:db:d4:c4:ca:e0   | node1     | .251  | yes (working) | online ✅ |
+| 1c:db:d4:c6:f6:10   | node2     | .252  | yes (working) | online ✅ |
+| 1c:db:d4:c5:ec:a8   | node3     | .253  | yes (working) | online ✅ |
+| 1c:db:d4:c6:da:74   | node4     | .254  | OLED attached but **I2C bus faulted/intermittent** → runs headless | online ✅ |
+| cc:8d:a2:bf:f5:34   | node5     | .255  | none    | **PENDING** — still carries old node2 firmware; reflash as node5 (avoid a .252 clash if powered on) |
+
+**Known issue — slow boot on display nodes (~21s):** the boot animation's
+software-I2C `sendBuffer()` runs ~0.5s/call (weak I2C pull-ups / slow rise). The
+display works but is sluggish. Planned follow-up: move the panel from bit-banged
+software I2C to hardware I2C (`Wire`, which the probe already uses at speed).
+
 ### What's working
 - 3 ESP32-C3 nodes with static IPs and OLED displays
 - WiFi (AP+STA), BLE config, 7 display screens, animated boot
@@ -156,6 +171,12 @@ Serial monitor: `pio device monitor`
 
 ## Changelog since last checkpoint
 
+- **2026-11-30** — Reorganized the physical boards to their final node identities
+  (reflashed over USB; each kept its stored WiFi creds so it came up directly at
+  the new static IP). 3 good-display boards → node1/2/3, the faulted-display board
+  → node4 (headless), and the no-display board → node5 (**reflash still pending**).
+  See the board inventory table above for MAC↔node mapping. Confirmed display works
+  on node1/2/3; boot is slow (~21s, software-I2C — see Known issue).
 - **2026-11-30** — Expanded to 5 nodes. Added `node4`/`node5` build envs (+ `_ota`)
   and the `NODE_ID == 4/5` mapping in `main.cpp` (Node-4 → .254, Node-5 → .255;
   static IP = 192.168.0.(250 + NODE_ID)). Nodes 4-5 are headless LED-only scenery
