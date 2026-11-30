@@ -1,7 +1,7 @@
 # RailCommand ESP32 Project Checkpoint
 
 **Date:** 2026-11-25
-**Status:** 3-node ESP32-C3 system — WiFi/OLED/BLE working, house LED drivers added, API_HOST now points at the Pi (Rust `train-controller` on :5000), node-side HTTP API ported to async (ESPAsyncWebServer)
+**Status:** 5-node ESP32-C3 system (3 display + 2 headless LED) — WiFi/OLED/BLE working, house LED drivers, API_HOST points at the Pi (Rust `train-controller` on :5000), node-side HTTP API async (ESPAsyncWebServer), display auto-detected so one firmware runs on display and headless boards
 
 ---
 
@@ -27,6 +27,13 @@ The Pi is the brain; the ESP32s are the scenery edge.
 | Node-1 | 192.168.0.251 | RailCmd-Node-1 | Downtown / Station | Station hall, Platform lamp, Ticket booth, Clock tower, Cafe window, Billboard |
 | Node-2 | 192.168.0.252 | RailCmd-Node-2 | Upper Level / Construction | Fire-station bay, Site floodlight, Crane warning, Site office, Emergency beacon, Barricade LED |
 | Node-3 | 192.168.0.253 | RailCmd-Node-3 | Lower Level / Mansion | Mansion porch, Mansion window, Police station, Police beacon, Coffee-shop sign, Garden lamp |
+| Node-4 | 192.168.0.254 | RailCmd-Node-4 | _TBD (headless LED)_ | 6 LED channels; zone/buildings to be defined on the Pi |
+| Node-5 | 192.168.0.255 | RailCmd-Node-5 | _TBD (headless LED)_ | 6 LED channels; zone/buildings to be defined on the Pi |
+
+Nodes 1-3 are the display nodes; 4-5 are headless LED-only scenery nodes (run
+the same firmware — the OLED auto-detect skips rendering). The Pi
+`train-controller` still only knows nodes 1-3; adding 4-5 to its registry/zones
+is a separate change in another session.
 
 ### What's working
 - 3 ESP32-C3 nodes with static IPs and OLED displays
@@ -118,9 +125,11 @@ The Pi also pushes commands *to* each node:
 ```bash
 # Build and flash each node (USB cable)
 cd esp32-firmware
-pio run -t upload -e node1   # Node-1 .251
-pio run -t upload -e node2   # Node-2 .252
-pio run -t upload -e node3   # Node-3 .253
+pio run -t upload -e node1   # Node-1 .251 (display)
+pio run -t upload -e node2   # Node-2 .252 (display)
+pio run -t upload -e node3   # Node-3 .253 (display)
+pio run -t upload -e node4   # Node-4 .254 (headless LED)
+pio run -t upload -e node5   # Node-5 .255 (headless LED)
 
 # Then OTA (same WiFi, no cable)
 pio run -t upload -e node1_ota
@@ -147,6 +156,16 @@ Serial monitor: `pio device monitor`
 
 ## Changelog since last checkpoint
 
+- **2026-11-30** — Expanded to 5 nodes. Added `node4`/`node5` build envs (+ `_ota`)
+  and the `NODE_ID == 4/5` mapping in `main.cpp` (Node-4 → .254, Node-5 → .255;
+  static IP = 192.168.0.(250 + NODE_ID)). Nodes 4-5 are headless LED-only scenery
+  nodes running the same firmware. The Pi `train-controller` still only knows
+  nodes 1-3 — adding 4-5 to its registry/zones is a separate change in another
+  session. Also removed dead vestigial files from an old BMP280/Adafruit design
+  (`include/config.h`, `include/api_module.h`, `include/display_module.h`,
+  `test/hardware_test.cpp`) — all unreferenced and untracked (`include/`+`test/`
+  are gitignored), and `config.h` in particular contradicted the real pin/IP/node
+  config.
 - **2026-11-30** — Hardened the OLED probe against a faulted I2C bus. One board
   has a marginal/intermittent OLED connection whose bus ACKs at *every* address
   (full 0x01–0x7E scan), which fooled the single-0x3C probe into "display present"

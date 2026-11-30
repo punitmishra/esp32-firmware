@@ -12,13 +12,14 @@
 #include <U8g2lib.h>
 
 // ============== CONFIGURATION ==============
-// Node ID: Set via build flag -DNODE_ID=1, -DNODE_ID=2, or -DNODE_ID=3
+// Node ID: Set via build flag -DNODE_ID=1 .. -DNODE_ID=5
 // Defaults to 1 if not set
 #ifndef NODE_ID
 #define NODE_ID 1
 #endif
 
-// Node names and static IPs
+// Node names and static IPs. Nodes 1-3 are the display nodes; 4-5 are the
+// headless scenery/LED nodes. Static IP = 192.168.0.(250 + NODE_ID).
 #if NODE_ID == 1
   #define NODE_NAME "Node-1"
   #define STATIC_IP_LAST_OCTET 251
@@ -28,6 +29,12 @@
 #elif NODE_ID == 3
   #define NODE_NAME "Node-3"
   #define STATIC_IP_LAST_OCTET 253
+#elif NODE_ID == 4
+  #define NODE_NAME "Node-4"
+  #define STATIC_IP_LAST_OCTET 254
+#elif NODE_ID == 5
+  #define NODE_NAME "Node-5"
+  #define STATIC_IP_LAST_OCTET 255
 #else
   #define NODE_NAME "Node-X"
   #define STATIC_IP_LAST_OCTET 250
