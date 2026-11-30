@@ -155,22 +155,6 @@ static const unsigned char icon_stats[] PROGMEM = {
   0x6D, 0x00, 0x6D, 0x00, 0xFF, 0x03
 };
 
-// Train moving right 8x5
-#define ICON_LOCO_W 8
-#define ICON_LOCO_H 5
-static const unsigned char icon_loco_r[] PROGMEM = {
-  0x7E, 0xFF, 0xDB, 0x7E, 0x24
-};
-// (icon_loco_l removed — this 8px loco bitmap is horizontally symmetric, so the
-//  same bytes serve both directions; see drawAnimatedTrain.)
-
-// Smoke puff 4x3
-#define ICON_SMOKE_W 4
-#define ICON_SMOKE_H 3
-static const unsigned char icon_smoke[] PROGMEM = {
-  0x06, 0x0F, 0x06
-};
-
 // Large train for boot screen 24x12
 #define ICON_BOOT_TRAIN_W 24
 #define ICON_BOOT_TRAIN_H 12
@@ -298,7 +282,6 @@ bool wsConnected = false;
 bool apiConnected = false;
 
 int currentScreen = 0;
-const int TOTAL_SCREENS = 7;  // WiFi, BLE, Trains, Schedule, Stats, News, Weather
 
 unsigned long lastButtonPress = 0;
 unsigned long bootTime = 0;
@@ -319,6 +302,50 @@ extern CrossingState gXingState;
 extern bool gOccupied;
 extern float lastDistanceCm;
 extern bool xingPhase;
+#endif
+
+// GPIO8 is the onboard status LED on non-crossing nodes, but the HC-SR04 TRIG on
+// crossing nodes. Route all status-LED access through these so crossing nodes
+// never drive GPIO8 as an LED (no-ops there); other nodes keep the exact HIGH/LOW.
+static inline void statusLedInit() {
+#if !IS_CROSSING_NODE
+  pinMode(LED_PIN, OUTPUT);
+#endif
+}
+static inline void statusLedWrite(uint8_t level) {
+#if !IS_CROSSING_NODE
+  digitalWrite(LED_PIN, level);
+#else
+  (void)level;
+#endif
+}
+
+// Rail-city (in-universe) weather from the Pi — display-only. Shared by the
+// WebSocket and HTTP weather paths so the two can't drift.
+static void applyCityWeather(JsonDocument& doc) {
+  if (doc.containsKey("city_temp") || doc.containsKey("city_condition")) {
+    cityWeather.tempC = doc["city_temp"] | 0;
+    cityWeather.humidity = doc["city_humidity"] | 0;
+    strlcpy(cityWeather.condition, doc["city_condition"] | "clear", sizeof(cityWeather.condition));
+    strlcpy(cityWeather.location, doc["city_name"] | "Rail City", sizeof(cityWeather.location));
+    cityWeatherValid = true;
+  }
+}
+
+#if IS_CROSSING_NODE
+// Crossing/signal status JSON — shared by the heartbeat and /api/status so the
+// two Pi-facing payloads can't drift. (HAS_SIGNAL implies IS_CROSSING_NODE.)
+static void addCrossingState(JsonDocument& doc) {
+  JsonObject xing = doc.createNestedObject("crossing");
+  xing["occupied"] = gOccupied;
+  xing["state"] = (int)gXingState;
+  xing["distance_cm"] = lastDistanceCm;
+  xing["flashing"] = (gXingState != XING_IDLE);
+#if HAS_SIGNAL
+  JsonObject sig = doc.createNestedObject("signal");
+  sig["red"] = (gXingState != XING_IDLE);
+#endif
+}
 #endif
 
 // ============== DRAWING HELPERS ==============
@@ -348,18 +375,14 @@ class MyServerCallbacks : public BLEServerCallbacks {
   void onConnect(BLEServer* pServer) {
     bleClientConnected = true;
     bleClientCount++;
-#if !IS_CROSSING_NODE
-    digitalWrite(LED_PIN, LOW);   // status LED; GPIO8 is the HC-SR04 TRIG on crossing nodes
-#endif
+    statusLedWrite(LOW);   // status LED (no-op on crossing nodes, where GPIO8 is TRIG)
     Serial.println("BLE Client Connected");
   }
 
   void onDisconnect(BLEServer* pServer) {
     bleClientConnected = false;
     if (bleClientCount > 0) bleClientCount--;
-#if !IS_CROSSING_NODE
-    digitalWrite(LED_PIN, HIGH);
-#endif
+    statusLedWrite(HIGH);
     Serial.println("BLE Client Disconnected");
     pServer->startAdvertising();
   }
@@ -493,13 +516,7 @@ void handleWebSocketMessage(uint8_t* payload, size_t length) {
     weather.tempC = doc["temp"] | 0;
     weather.humidity = doc["humidity"] | 0;
     strncpy(weather.location, doc["location"] | "", sizeof(weather.location) - 1);
-    if (doc.containsKey("city_temp") || doc.containsKey("city_condition")) {
-      cityWeather.tempC = doc["city_temp"] | 0;
-      cityWeather.humidity = doc["city_humidity"] | 0;
-      strlcpy(cityWeather.condition, doc["city_condition"] | "clear", sizeof(cityWeather.condition));
-      strlcpy(cityWeather.location, doc["city_name"] | "Rail City", sizeof(cityWeather.location));
-      cityWeatherValid = true;
-    }
+    applyCityWeather(doc);
     Serial.println("[WS] Updated weather");
   }
   else if (strcmp(type, "command") == 0) {
@@ -529,16 +546,7 @@ void sendStatusToAPI() {
   doc["ws_connected"] = wsConnected;
 
 #if IS_CROSSING_NODE
-  // Push crossing/signal state in the heartbeat so the Pi can stop polling /api/status.
-  JsonObject xing = doc.createNestedObject("crossing");
-  xing["occupied"] = gOccupied;
-  xing["state"] = (int)gXingState;
-  xing["distance_cm"] = lastDistanceCm;
-  xing["flashing"] = (gXingState != XING_IDLE);
-#endif
-#if HAS_SIGNAL
-  JsonObject sig = doc.createNestedObject("signal");
-  sig["red"] = (gXingState != XING_IDLE);
+  addCrossingState(doc);  // crossing{} (+ node3 signal{}) so the Pi can stop polling /api/status
 #endif
 
   String payload;
@@ -605,14 +613,7 @@ void fetchWeatherHTTP() {
       weather.tempC = doc["temp"] | 0;
       weather.humidity = doc["humidity"] | 0;
       strlcpy(weather.location, doc["location"] | "Unknown", sizeof(weather.location));
-      // Optional rail-city (in-universe) weather, provided by the Pi. Display-only.
-      if (doc.containsKey("city_temp") || doc.containsKey("city_condition")) {
-        cityWeather.tempC = doc["city_temp"] | 0;
-        cityWeather.humidity = doc["city_humidity"] | 0;
-        strlcpy(cityWeather.condition, doc["city_condition"] | "clear", sizeof(cityWeather.condition));
-        strlcpy(cityWeather.location, doc["city_name"] | "Rail City", sizeof(cityWeather.location));
-        cityWeatherValid = true;
-      }
+      applyCityWeather(doc);  // optional rail-city weather (display-only)
       Serial.printf("[HTTP] Weather: %d°C, %s\n", weather.tempC, weather.condition);
     }
   }
@@ -699,7 +700,7 @@ void updateCrossing();  // defined in the crossing section below
 static void busyWait(unsigned long ms) {
 #if IS_CROSSING_NODE
   unsigned long startMs = millis();
-  while (millis() - startMs < ms) { updateCrossing(); delay(2); }
+  while (millis() - startMs < ms) { updateCrossing(); delay(5); }
 #else
   delay(ms);
 #endif
@@ -1007,6 +1008,7 @@ button{width:100%;padding:12px;border:none;border-radius:8px;font-weight:600;cur
 // isOwnedChannel() is defined on all nodes (returns false where the crossing
 // macros aren't set). The crossing-state externs are declared up near the globals.
 bool isOwnedChannel(int ch);
+void setChannel(int ch, bool on);   // drive one LED channel + sync houseLedState (all nodes)
 
 void setupWebServer() {
   server.on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
@@ -1039,15 +1041,7 @@ void setupWebServer() {
     for (int i = 0; i < HOUSE_LED_COUNT; i++) leds.add(houseLedState[i]);
 
 #if IS_CROSSING_NODE
-    JsonObject xing = doc.createNestedObject("crossing");
-    xing["occupied"] = gOccupied;
-    xing["state"] = (int)gXingState;
-    xing["distance_cm"] = lastDistanceCm;
-    xing["flashing"] = (gXingState != XING_IDLE);
-#endif
-#if HAS_SIGNAL
-    JsonObject sig = doc.createNestedObject("signal");
-    sig["red"] = (gXingState != XING_IDLE);
+    addCrossingState(doc);
 #endif
 
     String json;
@@ -1134,8 +1128,7 @@ void setupWebServer() {
     if      (state == "on"  || state == "1" || state == "true")  on = true;
     else if (state == "off" || state == "0" || state == "false") on = false;
     else { request->send(400, "application/json", "{\"error\":\"state must be on|off\"}"); return; }
-    digitalWrite(HOUSE_PINS[n], on ? HIGH : LOW);
-    houseLedState[n] = on;
+    setChannel(n, on);
     StaticJsonDocument<96> d;
     d["led"] = n;
     d["on"]  = on;
@@ -1154,21 +1147,6 @@ void setupWebServer() {
 }
 
 // ============== ANIMATION HELPERS ==============
-void drawAnimatedTrain(int x, int y, bool forward, int speed) {
-  // Draw train icon based on direction
-  (void)forward;  // symmetric bitmap: same bytes both directions
-  u8g2.drawXBMP(x, y, ICON_LOCO_W, ICON_LOCO_H, icon_loco_r);
-
-  // Animated smoke puffs when moving
-  if (speed > 0) {
-    int smokeOffset = (animFrame / 2) % 8;
-    int smokeX = forward ? x - 2 - smokeOffset : x + ICON_LOCO_W + 2 + smokeOffset;
-    if ((animFrame / 4) % 2 == 0) {
-      u8g2.drawXBMP(smokeX, y - 3, ICON_SMOKE_W, ICON_SMOKE_H, icon_smoke);
-    }
-  }
-}
-
 void drawPulsingDot(int x, int y, bool active) {
   if (active) {
     // Pulsing animation for active connection
@@ -1179,37 +1157,6 @@ void drawPulsingDot(int x, int y, bool active) {
     if ((animFrame / 8) % 2 == 0) {
       u8g2.drawCircle(x, y, 2);
     }
-  }
-}
-
-void drawSpeedBar(int x, int y, int width, int speed) {
-  // Background
-  u8g2.drawFrame(x, y, width, 4);
-
-  // Fill based on speed
-  int fillWidth = (width - 2) * speed / 100;
-  if (fillWidth > 0) {
-    // Animated fill pattern for active trains
-    for (int i = 0; i < fillWidth; i++) {
-      if ((i + animFrame / 2) % 3 != 0 || speed < 20) {
-        u8g2.drawVLine(x + 1 + i, y + 1, 2);
-      }
-    }
-  }
-}
-
-void drawScrollingText(int x, int y, const char* text, int maxWidth) {
-  int textLen = strlen(text);
-  int textWidth = textLen * 5;  // Width with 5x8 font
-
-  if (textWidth <= maxWidth) {
-    u8g2.drawStr(x, y, text);
-  } else {
-    // Scroll animation
-    int scrollOffset = (animFrame / 3) % (textWidth + 20);
-    u8g2.setClipWindow(x, 0, x + maxWidth, 64);
-    u8g2.drawStr(x - scrollOffset + maxWidth, y, text);
-    u8g2.setMaxClipWindow();
   }
 }
 
@@ -1434,7 +1381,6 @@ void drawCrossingScreen() {
   else        u8g2.drawCircle(X + BAND_W - 5, Y + 6, 3); // hollow = GREEN
 #endif
 }
-bool crossingScreenEnabled() { return true; }
 #endif
 
 // --- v2 Phase 3c: rail-city (in-universe) weather. Pi-provided, display-only. ---
@@ -1472,7 +1418,7 @@ const Screen SCREENS[] = {
   { drawWeatherScreen,  "Weather",  icon_sun,   ICON_SUN_W,   ICON_SUN_H,   NEWS_WEATHER_INTERVAL, nullptr },
   // ---- indices 0-6 FROZEN above (Pi contract); appended screens below ----
 #if IS_CROSSING_NODE
-  { drawCrossingScreen, "Crossing", icon_train, ICON_TRAIN_W, ICON_TRAIN_H, SCREEN_CYCLE_INTERVAL, crossingScreenEnabled },
+  { drawCrossingScreen, "Crossing", icon_train, ICON_TRAIN_W, ICON_TRAIN_H, SCREEN_CYCLE_INTERVAL, nullptr },
 #endif
   { drawCityWeatherScreen, "RailCity", icon_cloud, ICON_CLOUD_W, ICON_CLOUD_H, NEWS_WEATHER_INTERVAL, cityWeatherEnabled },
 };
@@ -1510,7 +1456,15 @@ void drawTransition(int nextScreen) {
 // that own the top (the crossing banner) simply overdraw it. Revives
 // drawSignalBars (WiFi) + drawPulsingDot (WS link).
 void drawStatusStrip() {
-  int rssi = staConnected ? WiFi.RSSI() : -127;
+  // RSSI is cached (refreshed ~1 s) so this per-frame strip doesn't poll the
+  // WiFi stack ~20x/sec.
+  static unsigned long lastRssiMs = 0;
+  static int cachedRssi = -127;
+  if (staConnected && (lastRssiMs == 0 || millis() - lastRssiMs > 1000)) {
+    lastRssiMs = millis();
+    cachedRssi = WiFi.RSSI();
+  }
+  int rssi = staConnected ? cachedRssi : -127;
   int level = !staConnected ? 0 : rssi > -60 ? 4 : rssi > -70 ? 3 : rssi > -78 ? 2 : 1;
   drawSignalBars(X + 1, Y + 0, level);                      // left corner: WiFi signal
   drawPulsingDot(X + BAND_W - 3, Y + 4, wsConnected);       // right corner: WS link
@@ -1537,8 +1491,8 @@ void setup() {
 
   bootTime = millis();
 
-  pinMode(LED_PIN, OUTPUT);
-  digitalWrite(LED_PIN, HIGH);
+  statusLedInit();
+  statusLedWrite(HIGH);
   pinMode(BOOT_BTN, INPUT_PULLUP);
 
   // House LED drivers — 6 outputs per node, driven HIGH to light the LED
@@ -1564,7 +1518,7 @@ void setup() {
   setupBLE();
   setupWebServer();
 
-  digitalWrite(LED_PIN, LOW);
+  statusLedWrite(LOW);
   Serial.println("=== Ready ===");
 }
 
@@ -1614,12 +1568,6 @@ unsigned long xingClearMs = 0;     // when the section last went clear (CLEARING
 unsigned long xingFlashMs = 0;     // last flash toggle
 bool xingPhase = false;
 
-// Drive one of the 6 LED channels and keep houseLedState in sync.
-void setChannel(int ch, bool on) {
-  digitalWrite(HOUSE_PINS[ch], on ? HIGH : LOW);
-  houseLedState[ch] = on;
-}
-
 // Non-blocking crossing state machine; call every loop(). Runs entirely on
 // local sensors — no network, so it works with the Pi/WiFi down.
 void updateCrossing() {
@@ -1668,6 +1616,13 @@ bool isOwnedChannel(int ch) {
 #endif
   (void)ch;
   return false;
+}
+
+// Drive one LED channel and keep houseLedState in sync. Defined on all nodes;
+// crossing nodes also call this from updateCrossing().
+void setChannel(int ch, bool on) {
+  digitalWrite(HOUSE_PINS[ch], on ? HIGH : LOW);
+  houseLedState[ch] = on;
 }
 
 void loop() {

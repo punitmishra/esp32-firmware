@@ -171,6 +171,15 @@ Serial monitor: `pio device monitor`
 
 ## Changelog since last checkpoint
 
+- **2026-11-30** — **"Elite" cleanup pass** (`/simplify`, 4-angle review), behavior-preserving.
+  Dedup the crossing/signal status JSON → `addCrossingState()` and the `city_*` weather parse
+  → `applyCityWeather()` (one source of truth across heartbeat + `/api/status` + WS/HTTP).
+  Added a `statusLed*()` seam for the GPIO8 dual-role (status LED on display nodes vs HC-SR04
+  TRIG on crossing nodes), replacing the scattered inconsistent `#if` guards. `/api/led` now
+  drives via `setChannel()` (same pin+state helper as the crossing). Deleted dead code
+  (`drawAnimatedTrain`/`drawSpeedBar`/`drawScrollingText` + orphaned loco/smoke icons,
+  `TOTAL_SCREENS`, `crossingScreenEnabled`). Cached `WiFi.RSSI()` (~1 Hz vs ~20×/s).
+  −45 lines, flash −88…−442 B, all 5 build. (~231 KB app flash still free.)
 - **2026-11-30** — v2 display **Phase 2 (polish) + Phase 3 (new screens)** + **heartbeat**,
   merged (visually verified on node2). Heartbeat: `POST /api/esp32/status` now carries
   `crossing`/`signal` so the Pi can drop its 1 s poll. Phase 2: fixed the bottom-row clip on
