@@ -43,6 +43,12 @@ Button: GPIO9 (BOOT) - Manual screen cycle
 LED:    GPIO8 - Status indicator
 ```
 
+This is just the OLED. For the **complete per-node wiring** — the 6 house-LED
+drivers, the crossing nodes' reed + HC-SR04 (with the 1k/2k echo divider) and
+node 3's signal mast — see the full diagram at
+[`docs/wiring/railcommand-wiring.html`](docs/wiring/railcommand-wiring.html)
+(GPIO map + solder schematics + extension-lead callouts; open in a browser).
+
 ## Quick Start
 
 ### 1. Install PlatformIO

@@ -1,0 +1,585 @@
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>RailCommand Wiring</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+  /* Layout: a solder-bench datasheet — summary tiles, authoritative GPIO map,
+     hand-drawn sub-circuit schematics, per-node solder sheets, then cautions. */
+  :root {
+    --bg: #e8ecf0; --surface: #ffffff; --surface-2: #f2f5f8; --inset: #eaeef2;
+    --fg: #161b21; --muted: #5a6675; --faint: #8794a2; --line: #d3dae1;
+    --accent: #a85d2a; --accent-soft: #f0e2d6;
+    --power: #c67f0a; --ground: #6b7786; --i2c: #2f78cf; --led: #0b9c8c;
+    --sensor: #8257e6; --red: #d23b3b; --green: #159a55; --btn: #76828f; --off: #9aa6b2;
+    --shadow: 0 1px 2px rgba(20,30,45,.06), 0 4px 16px rgba(20,30,45,.05);
+    --font-display: "Space Grotesk", system-ui, sans-serif;
+    --font-body: "Inter", system-ui, -apple-system, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0e1319; --surface: #161d25; --surface-2: #1b232d; --inset: #121922;
+      --fg: #e7edf3; --muted: #93a1b1; --faint: #647284; --line: #283440;
+      --accent: #e08a47; --accent-soft: #33261c;
+      --power: #e3a92a; --ground: #8995a4; --i2c: #58a2ec; --led: #22c0ae;
+      --sensor: #a98bff; --red: #f06565; --green: #37bd79; --btn: #8995a4; --off: #5c6a78;
+      --shadow: 0 1px 2px rgba(0,0,0,.3), 0 6px 20px rgba(0,0,0,.28);
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0e1319; --surface: #161d25; --surface-2: #1b232d; --inset: #121922;
+    --fg: #e7edf3; --muted: #93a1b1; --faint: #647284; --line: #283440;
+    --accent: #e08a47; --accent-soft: #33261c;
+    --power: #e3a92a; --ground: #8995a4; --i2c: #58a2ec; --led: #22c0ae;
+    --sensor: #a98bff; --red: #f06565; --green: #37bd79; --btn: #8995a4; --off: #5c6a78;
+    --shadow: 0 1px 2px rgba(0,0,0,.3), 0 6px 20px rgba(0,0,0,.28);
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    background: var(--bg); color: var(--fg); font-family: var(--font-body);
+    line-height: 1.5; margin: 0;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: 0 56px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1080px; margin-inline: auto; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+  h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; }
+  code, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+  /* Header */
+  header { padding-block: 34px 22px; }
+  .eyebrow { font-family: var(--font-mono); font-size: 12px; letter-spacing: .14em;
+    text-transform: uppercase; color: var(--accent); margin: 0 0 10px; }
+  h1 { font-size: clamp(27px, 5vw, 40px); font-weight: 700; letter-spacing: -.01em; }
+  .sub { color: var(--muted); max-width: 64ch; margin-top: 10px; font-size: 15px; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center;
+    margin-top: 18px; }
+  .toolbar .srcref { font-family: var(--font-mono); font-size: 12px; color: var(--faint);
+    display: inline-flex; align-items: center; gap: 8px; }
+  .toolbar .srcref b { color: var(--muted); font-weight: 500; }
+  #theme { margin-left: auto; font-family: var(--font-mono); font-size: 12.5px;
+    background: var(--surface); color: var(--fg); border: 1px solid var(--line);
+    border-radius: 999px; padding: 6px 13px; cursor: pointer; }
+  #theme:hover { border-color: var(--accent); }
+  #theme:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  section { margin-top: 38px; }
+  .sec-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 16px;
+    border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+  .sec-head h2 { font-size: 20px; font-weight: 600; }
+  .sec-head .n { font-family: var(--font-mono); font-size: 13px; color: var(--accent); }
+  .sec-head p { margin: 0 0 0 auto; color: var(--muted); font-size: 13px; text-align: right; }
+
+  /* Node tiles */
+  .tiles { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(186px, 1fr)); }
+  .tile { background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+    padding: 15px 16px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 7px; }
+  .tile .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .tile .nm { font-family: var(--font-display); font-weight: 600; font-size: 16px; }
+  .tile .ip { font-family: var(--font-mono); font-size: 12.5px; color: var(--muted); }
+  .tile .role { font-size: 12px; font-weight: 600; letter-spacing: .02em; }
+  .tile .zone { font-size: 13px; color: var(--muted); }
+  .tile .io { font-family: var(--font-mono); font-size: 11.5px; color: var(--faint);
+    border-top: 1px dashed var(--line); padding-top: 7px; margin-top: 1px; }
+  .tile[data-k="display"] { border-top: 3px solid var(--i2c); }
+  .tile[data-k="crossing"] { border-top: 3px solid var(--red); }
+  .tile[data-k="signal"] { border-top: 3px solid var(--green); }
+  .tile[data-k="headless"] { border-top: 3px solid var(--led); }
+  .tile .role.display { color: var(--i2c); }
+  .tile .role.crossing { color: var(--red); }
+  .tile .role.signal { color: var(--green); }
+  .tile .role.headless { color: var(--led); }
+
+  /* Master GPIO table */
+  .scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px;
+    background: var(--surface); box-shadow: var(--shadow); }
+  table { border-collapse: collapse; width: 100%; min-width: 680px; font-size: 13.5px; }
+  thead th { text-align: left; font-family: var(--font-display); font-weight: 600; font-size: 12.5px;
+    color: var(--muted); padding: 12px 14px; border-bottom: 1px solid var(--line);
+    background: var(--surface-2); position: sticky; top: 0; }
+  thead th:first-child { color: var(--fg); }
+  tbody td { padding: 9px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr:hover td { background: var(--inset); }
+  td.gpio { font-family: var(--font-mono); font-weight: 600; color: var(--fg);
+    font-variant-numeric: tabular-nums; width: 64px; }
+  tr.reserved td { color: var(--off); }
+  .fn { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .fn::before { content: ""; width: 9px; height: 9px; border-radius: 3px;
+    background: var(--rc, var(--muted)); flex: none; }
+  .fn.muted { color: var(--muted); }
+  [data-role="power"] { --rc: var(--power); } [data-role="gnd"] { --rc: var(--ground); }
+  [data-role="i2c"] { --rc: var(--i2c); } [data-role="led"] { --rc: var(--led); }
+  [data-role="sensor"] { --rc: var(--sensor); } [data-role="red"] { --rc: var(--red); }
+  [data-role="green"] { --rc: var(--green); } [data-role="btn"] { --rc: var(--btn); }
+  [data-role="off"] { --rc: var(--off); }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 14px;
+    font-size: 12.5px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+
+  /* Schematics */
+  .schem-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  figure { margin: 0; background: var(--surface); border: 1px solid var(--line);
+    border-radius: 12px; padding: 16px 16px 14px; box-shadow: var(--shadow);
+    display: flex; flex-direction: column; }
+  figure h3 { font-size: 15px; font-weight: 600; margin-bottom: 2px; }
+  figure .where { font-family: var(--font-mono); font-size: 11.5px; color: var(--accent); margin-bottom: 10px; }
+  .schem { width: 100%; height: auto; max-width: 400px; margin: 2px auto 0; display: block; flex: 1; }
+  figcaption { margin-top: 12px; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+  figcaption b { color: var(--fg); font-weight: 600; }
+  .schem text { font-family: var(--font-mono); }
+  .wire { stroke: var(--fg); stroke-width: 2; fill: none; stroke-linecap: round; }
+  .comp { stroke: var(--fg); stroke-width: 2; fill: var(--surface); }
+  .pwr { stroke: var(--power); stroke-width: 2.5; stroke-linecap: round; }
+  .gnd { stroke: var(--ground); stroke-width: 2.5; stroke-linecap: round; }
+  .dash { stroke: var(--sensor); stroke-width: 1.6; stroke-dasharray: 4 4; fill: none; }
+  .dot { fill: var(--fg); }
+  .t { fill: var(--fg); font-size: 12px; } .tm { fill: var(--muted); font-size: 11px; }
+  .t-pwr { fill: var(--power); } .t-gnd { fill: var(--ground); }
+  .t-red { fill: var(--red); } .t-sensor { fill: var(--sensor); } .t-accent { fill: var(--accent); }
+  .ledtri { fill: var(--red); stroke: var(--red); stroke-width: 1.5; stroke-linejoin: round; }
+  .ledbar { stroke: var(--red); stroke-width: 2.5; stroke-linecap: round; }
+  .glass { stroke: var(--sensor); stroke-width: 1.6; fill: none; }
+  .blade { stroke: var(--fg); stroke-width: 2.5; stroke-linecap: round; }
+
+  /* Solder sheets */
+  .sheets { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); }
+  .sheet { background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+    padding: 16px 17px; box-shadow: var(--shadow); }
+  .sheet > header { padding: 0 0 11px; margin-bottom: 11px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .sheet h3 { font-size: 15.5px; font-weight: 600; }
+  .sheet .ip { font-family: var(--font-mono); font-size: 12.5px; color: var(--muted); }
+  .sheet ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .sheet li { display: grid; grid-template-columns: 58px 1fr; gap: 10px; font-size: 13px; align-items: start; }
+  .sheet li .pins { font-family: var(--font-mono); font-size: 12px; color: var(--accent);
+    font-weight: 500; padding-top: 1px; }
+  .sheet li .d b { font-weight: 600; }
+  .sheet li .d small { color: var(--muted); display: block; font-size: 11.5px; margin-top: 1px; }
+  .ext { margin-top: 12px; padding-top: 11px; border-top: 1px dashed var(--line);
+    font-size: 12.5px; color: var(--muted); }
+  .ext b { color: var(--sensor); font-weight: 600; font-family: var(--font-mono);
+    font-size: 11px; letter-spacing: .06em; text-transform: uppercase; display: block; margin-bottom: 3px; }
+
+  /* Notes */
+  .notes { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+  .note { background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+    padding: 15px 16px; box-shadow: var(--shadow); }
+  .note.warn { border-left: 3px solid var(--red); }
+  .note.key { border-left: 3px solid var(--accent); }
+  .note h3 { font-size: 13.5px; font-weight: 600; margin-bottom: 7px; display: flex; align-items: center; gap: 8px; }
+  .note h3 .tag { font-family: var(--font-mono); font-size: 10px; letter-spacing: .08em;
+    text-transform: uppercase; padding: 2px 7px; border-radius: 5px; background: var(--accent-soft);
+    color: var(--accent); }
+  .note p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
+  .note p + p { margin-top: 7px; }
+  .note code { background: var(--inset); padding: 1px 5px; border-radius: 4px; font-size: 12px; color: var(--fg); }
+  .pkg { display: flex; gap: 14px; align-items: center; margin-top: 4px; }
+  .pkg svg { flex: none; }
+
+  footer { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--line);
+    font-family: var(--font-mono); font-size: 11.5px; color: var(--faint);
+    display: flex; flex-wrap: wrap; gap: 6px 18px; }
+  footer b { color: var(--muted); font-weight: 500; }
+</style>
+
+<div class="wrap">
+  <header>
+    <p class="eyebrow">RailCommand · ESP32-C3 SuperMini · firmware v2</p>
+    <h1>RailCommand Wiring</h1>
+    <p class="sub">Solder map for all five nodes — the shared 2N3904 LED driver, the HC-SR04 ranging
+      divider, the reed input, and every node's GPIO assignment. Every pin here is taken straight from
+      <code>src/main.cpp</code>, which sets each node's role at compile time by <code>NODE_ID</code>.</p>
+    <div class="toolbar">
+      <span class="srcref"><b>Source of truth:</b> src/main.cpp · verified @ <b>925f7f1</b></span>
+      <button id="theme" type="button">☾ Dark</button>
+    </div>
+  </header>
+
+  <!-- SYSTEM -->
+  <section aria-labelledby="s-sys">
+    <div class="sec-head"><span class="n">01</span><h2 id="s-sys">The five nodes</h2>
+      <p>One firmware · OLED auto-detected</p></div>
+    <div class="tiles">
+      <div class="tile" data-k="display">
+        <div class="top"><span class="nm">Node 1</span><span class="ip">192.168.0.251</span></div>
+        <span class="role display">Display</span>
+        <span class="zone">Downtown / Station</span>
+        <span class="io">6 LED channels · OLED</span>
+      </div>
+      <div class="tile" data-k="crossing">
+        <div class="top"><span class="nm">Node 2</span><span class="ip">192.168.0.252</span></div>
+        <span class="role crossing">Display + Crossing</span>
+        <span class="zone">Upper / Construction</span>
+        <span class="io">2 xing red · 3 site · reed · HC-SR04 · OLED</span>
+      </div>
+      <div class="tile" data-k="signal">
+        <div class="top"><span class="nm">Node 3</span><span class="ip">192.168.0.253</span></div>
+        <span class="role signal">Crossing + Signal</span>
+        <span class="zone">Lower / Mansion</span>
+        <span class="io">2 xing red · R/G signal · 1 light · reed · HC-SR04 · OLED</span>
+      </div>
+      <div class="tile" data-k="headless">
+        <div class="top"><span class="nm">Node 4</span><span class="ip">192.168.0.254</span></div>
+        <span class="role headless">Headless LED</span>
+        <span class="zone">Zone TBD on the Pi</span>
+        <span class="io">6 LED channels · no OLED</span>
+      </div>
+      <div class="tile" data-k="headless">
+        <div class="top"><span class="nm">Node 5</span><span class="ip">192.168.0.249</span></div>
+        <span class="role headless">Headless LED</span>
+        <span class="zone">Zone TBD on the Pi</span>
+        <span class="io">6 LED channels · no OLED · .249 (not .255)</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- GPIO MAP -->
+  <section aria-labelledby="s-map">
+    <div class="sec-head"><span class="n">02</span><h2 id="s-map">Master GPIO map</h2>
+      <p>channel N = HOUSE_PINS[N]</p></div>
+    <div class="scroll">
+      <table>
+        <thead><tr>
+          <th>GPIO</th><th>Node 1 · display</th><th>Node 2 · crossing</th>
+          <th>Node 3 · crossing+signal</th><th>Node 4 / 5 · headless</th>
+        </tr></thead>
+        <tbody>
+          <tr><td class="gpio">0</td>
+            <td><span class="fn" data-role="led">LED ch0</span></td>
+            <td><span class="fn" data-role="red">Xing red A</span></td>
+            <td><span class="fn" data-role="red">Xing red A</span></td>
+            <td><span class="fn" data-role="led">LED ch0</span></td></tr>
+          <tr><td class="gpio">1</td>
+            <td><span class="fn" data-role="led">LED ch1</span></td>
+            <td><span class="fn" data-role="red">Xing red B</span></td>
+            <td><span class="fn" data-role="red">Xing red B</span></td>
+            <td><span class="fn" data-role="led">LED ch1</span></td></tr>
+          <tr><td class="gpio">2</td>
+            <td><span class="fn muted" data-role="off">free (strap)</span></td>
+            <td><span class="fn" data-role="sensor">Reed</span></td>
+            <td><span class="fn" data-role="sensor">Reed</span></td>
+            <td><span class="fn muted" data-role="off">free (strap)</span></td></tr>
+          <tr><td class="gpio">3</td>
+            <td><span class="fn" data-role="led">LED ch2</span></td>
+            <td><span class="fn" data-role="led">Site light</span></td>
+            <td><span class="fn" data-role="red">Signal RED</span></td>
+            <td><span class="fn" data-role="led">LED ch2</span></td></tr>
+          <tr><td class="gpio">4</td>
+            <td><span class="fn" data-role="led">LED ch3</span></td>
+            <td><span class="fn" data-role="led">Site light</span></td>
+            <td><span class="fn" data-role="green">Signal GREEN</span></td>
+            <td><span class="fn" data-role="led">LED ch3</span></td></tr>
+          <tr><td class="gpio">5</td>
+            <td><span class="fn" data-role="i2c">OLED SDA</span></td>
+            <td><span class="fn" data-role="i2c">OLED SDA</span></td>
+            <td><span class="fn" data-role="i2c">OLED SDA</span></td>
+            <td><span class="fn muted" data-role="i2c">SDA (no panel)</span></td></tr>
+          <tr><td class="gpio">6</td>
+            <td><span class="fn" data-role="i2c">OLED SCL</span></td>
+            <td><span class="fn" data-role="i2c">OLED SCL</span></td>
+            <td><span class="fn" data-role="i2c">OLED SCL</span></td>
+            <td><span class="fn muted" data-role="i2c">SCL (no panel)</span></td></tr>
+          <tr><td class="gpio">7</td>
+            <td><span class="fn" data-role="led">LED ch4</span></td>
+            <td><span class="fn" data-role="led">Site light</span></td>
+            <td><span class="fn" data-role="led">House light</span></td>
+            <td><span class="fn" data-role="led">LED ch4</span></td></tr>
+          <tr><td class="gpio">8</td>
+            <td><span class="fn" data-role="led">Status LED</span></td>
+            <td><span class="fn" data-role="sensor">HC-SR04 TRIG</span></td>
+            <td><span class="fn" data-role="sensor">HC-SR04 TRIG</span></td>
+            <td><span class="fn" data-role="led">Status LED</span></td></tr>
+          <tr><td class="gpio">9</td>
+            <td><span class="fn" data-role="btn">BOOT button</span></td>
+            <td><span class="fn" data-role="btn">BOOT button</span></td>
+            <td><span class="fn" data-role="btn">BOOT button</span></td>
+            <td><span class="fn" data-role="btn">BOOT button</span></td></tr>
+          <tr><td class="gpio">10</td>
+            <td><span class="fn" data-role="led">LED ch5</span></td>
+            <td><span class="fn" data-role="sensor">HC-SR04 ECHO</span></td>
+            <td><span class="fn" data-role="sensor">HC-SR04 ECHO</span></td>
+            <td><span class="fn" data-role="led">LED ch5</span></td></tr>
+          <tr class="reserved"><td class="gpio">20/21</td>
+            <td colspan="4"><span class="fn" data-role="off">UART0 serial — <b>not usable as GPIO</b> on this board (the original HC-SR04 trap)</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="legend">
+      <span><i style="background:var(--led)"></i>LED driver</span>
+      <span><i style="background:var(--red)"></i>crossing / signal red</span>
+      <span><i style="background:var(--green)"></i>signal green</span>
+      <span><i style="background:var(--sensor)"></i>sensor</span>
+      <span><i style="background:var(--i2c)"></i>I²C / OLED</span>
+      <span><i style="background:var(--btn)"></i>button</span>
+      <span><i style="background:var(--off)"></i>free / reserved</span>
+    </div>
+  </section>
+
+  <!-- SCHEMATICS -->
+  <section aria-labelledby="s-blocks">
+    <div class="sec-head"><span class="n">03</span><h2 id="s-blocks">Building blocks</h2>
+      <p>solder these at the board</p></div>
+    <div class="schem-grid">
+
+      <!-- 2N3904 driver -->
+      <figure>
+        <h3>2N3904 LED driver</h3>
+        <div class="where">every LED channel · ×6 (node 1/4/5) · ×5 (node 2/3)</div>
+        <svg class="schem" viewBox="0 0 340 292" role="img"
+          aria-label="Low-side NPN driver: GPIO through a 1 kil-ohm resistor to the 2N3904 base; the LED and a 220 ohm resistor run from the 3V3 rail down to the collector; the emitter goes to ground. GPIO HIGH turns the LED on.">
+          <!-- rails -->
+          <line class="pwr" x1="48" y1="46" x2="300" y2="46"/>
+          <text class="t t-pwr" x="48" y="36">+3V3</text>
+          <line class="gnd" x1="48" y1="256" x2="300" y2="256"/>
+          <text class="t t-gnd" x="48" y="274">GND</text>
+          <!-- column: 3V3 -> 220 -> LED -> collector -->
+          <line class="wire" x1="250" y1="46" x2="250" y2="62"/>
+          <rect class="comp" x="242" y="62" width="16" height="40" rx="2"/>
+          <text class="tm" x="266" y="86">220 Ω</text>
+          <line class="wire" x1="250" y1="102" x2="250" y2="114"/>
+          <polygon class="ledtri" points="235,114 265,114 250,138"/>
+          <line class="ledbar" x1="233" y1="141" x2="267" y2="141"/>
+          <text class="t t-red" x="272" y="131">LED</text>
+          <line class="wire" x1="250" y1="141" x2="250" y2="170"/>
+          <!-- transistor -->
+          <line class="wire" x1="234" y1="172" x2="234" y2="208"/>
+          <line class="wire" x1="234" y1="180" x2="250" y2="170"/>
+          <line class="wire" x1="234" y1="200" x2="250" y2="210"/>
+          <polygon class="dot" points="243,203 251,210 241,212"/>
+          <line class="wire" x1="250" y1="210" x2="250" y2="256"/>
+          <line class="wire" x1="205" y1="190" x2="234" y2="190"/>
+          <text class="t" x="256" y="170">C</text>
+          <text class="t" x="220" y="182">B</text>
+          <text class="t" x="256" y="214">E</text>
+          <text class="t t-accent" x="196" y="236">2N3904</text>
+          <!-- base: 1k from GPIO -->
+          <rect class="comp" x="150" y="182" width="42" height="16" rx="2"/>
+          <text class="tm" x="171" y="176" text-anchor="middle">1 kΩ</text>
+          <line class="wire" x1="192" y1="190" x2="205" y2="190"/>
+          <line class="wire" x1="72" y1="190" x2="150" y2="190"/>
+          <circle class="dot" cx="72" cy="190" r="3.5"/>
+          <text class="t" x="40" y="186">GPIO</text>
+          <text class="tm" x="40" y="200">ch N</text>
+        </svg>
+        <figcaption><b>GPIO HIGH = LED on.</b> Keep the transistor and both resistors on the board;
+          run only the LED's two leads out on an extension.</figcaption>
+      </figure>
+
+      <!-- HC-SR04 -->
+      <figure>
+        <h3>HC-SR04 ranging</h3>
+        <div class="where">node 2 &amp; 3 · trackside</div>
+        <svg class="schem" viewBox="0 0 400 272" role="img"
+          aria-label="HC-SR04 powered from 5 volts and ground. TRIG goes straight to GPIO8 at 3.3 volt logic. ECHO goes through a 1 kil-ohm series resistor to GPIO10, with a 2 kilo-ohm resistor from that node to ground, dividing the 5 volt echo down to 3.3 volts.">
+          <line class="pwr" x1="40" y1="42" x2="360" y2="42"/>
+          <text class="t t-pwr" x="40" y="32">+5V (USB VBUS)</text>
+          <line class="gnd" x1="40" y1="244" x2="360" y2="244"/>
+          <text class="t t-gnd" x="40" y="262">GND</text>
+          <!-- module -->
+          <rect class="comp" x="40" y="84" width="92" height="118" rx="7"/>
+          <text class="t" x="86" y="102" text-anchor="middle">HC-SR04</text>
+          <circle class="comp" cx="66" cy="152" r="18"/>
+          <circle class="comp" cx="107" cy="152" r="18"/>
+          <!-- VCC -->
+          <line class="wire" x1="132" y1="100" x2="168" y2="100"/>
+          <line class="wire" x1="168" y1="100" x2="168" y2="42"/>
+          <text class="tm" x="136" y="95">VCC</text>
+          <!-- TRIG -->
+          <line class="wire" x1="132" y1="130" x2="312" y2="130"/>
+          <text class="tm" x="136" y="125">TRIG</text>
+          <text class="tm" x="196" y="123">3.3 V logic ok →</text>
+          <text class="t t-sensor" x="316" y="134">GPIO8</text>
+          <!-- ECHO + divider -->
+          <text class="tm" x="136" y="160">ECHO</text>
+          <line class="wire" x1="132" y1="165" x2="206" y2="165"/>
+          <rect class="comp" x="206" y="157" width="42" height="16" rx="2"/>
+          <text class="tm" x="227" y="151" text-anchor="middle">1 kΩ</text>
+          <line class="wire" x1="248" y1="165" x2="312" y2="165"/>
+          <circle class="dot" cx="272" cy="165" r="3.5"/>
+          <text class="t t-sensor" x="316" y="169">GPIO10</text>
+          <rect class="comp" x="264" y="182" width="16" height="42" rx="2"/>
+          <text class="tm" x="288" y="207">2 kΩ</text>
+          <line class="wire" x1="272" y1="168" x2="272" y2="182"/>
+          <line class="wire" x1="272" y1="224" x2="272" y2="244"/>
+          <!-- GND -->
+          <line class="wire" x1="132" y1="186" x2="186" y2="186"/>
+          <line class="wire" x1="186" y1="186" x2="186" y2="244"/>
+          <text class="tm" x="136" y="181">GND</text>
+        </svg>
+        <figcaption><b>5 V → 3.3 V on ECHO:</b> 5 × 2k/(1k+2k) = <b>3.33 V</b>. TRIG takes the ESP's 3.3 V
+          directly. Readings under 2 cm are rejected as trig/echo crosstalk.</figcaption>
+      </figure>
+
+      <!-- Reed -->
+      <figure>
+        <h3>Reed switch</h3>
+        <div class="where">node 2 &amp; 3 · GPIO2 · trackside</div>
+        <svg class="schem" viewBox="0 0 340 210" role="img"
+          aria-label="Reed switch between GPIO2 and ground. GPIO2 uses the internal pull-up, so it reads HIGH when open; a passing train magnet closes the reed and pulls it LOW. Active-low.">
+          <circle class="dot" cx="58" cy="92" r="3.5"/>
+          <text class="t" x="24" y="88">GPIO2</text>
+          <text class="tm" x="24" y="102">pull-up</text>
+          <line class="wire" x1="58" y1="92" x2="124" y2="92"/>
+          <!-- reed: two blades with a gap inside a glass envelope -->
+          <ellipse class="glass" cx="170" cy="92" rx="46" ry="17"/>
+          <line class="blade" x1="128" y1="92" x2="166" y2="92"/>
+          <line class="blade" x1="174" y1="86" x2="212" y2="86"/>
+          <line class="wire" x1="216" y1="92" x2="268" y2="92"/>
+          <line class="wire" x1="268" y1="92" x2="268" y2="162"/>
+          <text class="tm" x="150" y="64" text-anchor="middle">reed</text>
+          <!-- magnet -->
+          <rect class="comp" x="146" y="140" width="52" height="18" rx="3" style="stroke:var(--sensor)"/>
+          <text class="t t-sensor" x="172" y="153" text-anchor="middle" style="font-size:10px">train magnet</text>
+          <path class="dash" d="M172 140 L172 118"/>
+          <polygon style="fill:var(--sensor)" points="168,122 172,114 176,122"/>
+          <!-- gnd -->
+          <line class="gnd" x1="40" y1="162" x2="300" y2="162"/>
+          <text class="t t-gnd" x="40" y="180">GND</text>
+        </svg>
+        <figcaption><b>Active-low.</b> Open = HIGH (internal pull-up); the train magnet closes the reed →
+          LOW. The crossing fires on reed <b>OR</b> HC-SR04.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <!-- SOLDER SHEETS -->
+  <section aria-labelledby="s-sheets">
+    <div class="sec-head"><span class="n">04</span><h2 id="s-sheets">Per-node solder sheet</h2>
+      <p>what each board carries</p></div>
+    <div class="sheets">
+
+      <div class="sheet">
+        <header><h3>Node 1 — Display</h3><span class="ip">.251</span></header>
+        <ul>
+          <li><span class="pins">0·1·3·4·7·10</span><span class="d"><b>6× LED driver</b><small>Station hall, Platform lamp, Ticket booth, Clock tower, Cafe window, Billboard</small></span></li>
+          <li><span class="pins">5·6</span><span class="d"><b>OLED</b> SDA / SCL<small>+ 3V3 and GND to the panel</small></span></li>
+          <li><span class="pins">8·9</span><span class="d"><b>Onboard</b><small>status LED + BOOT button — no wiring</small></span></li>
+        </ul>
+        <div class="ext"><b>Extensions</b>All 6 LED runs go out to the buildings — extend the LED leads only, driver stays at the board.</div>
+      </div>
+
+      <div class="sheet">
+        <header><h3>Node 2 — Crossing</h3><span class="ip">.252</span></header>
+        <ul>
+          <li><span class="pins">0·1</span><span class="d"><b>2× crossing red</b><small>alternating flash on the crossing mast</small></span></li>
+          <li><span class="pins">3·4·7</span><span class="d"><b>3× site light</b><small>construction-site scenery</small></span></li>
+          <li><span class="pins">2</span><span class="d"><b>Reed</b> → GND<small>active-low, at the track</small></span></li>
+          <li><span class="pins">8·10</span><span class="d"><b>HC-SR04</b> TRIG / ECHO<small>+ 5V and GND · ECHO via 1k/2k divider</small></span></li>
+          <li><span class="pins">5·6</span><span class="d"><b>OLED</b> SDA / SCL</span></li>
+        </ul>
+        <div class="ext"><b>Extensions</b>Crossing reds → mast; reed + HC-SR04 → trackside (longest runs); site lights around the zone.</div>
+      </div>
+
+      <div class="sheet">
+        <header><h3>Node 3 — Crossing + Signal</h3><span class="ip">.253</span></header>
+        <ul>
+          <li><span class="pins">0·1</span><span class="d"><b>2× crossing red</b><small>crossing mast flash</small></span></li>
+          <li><span class="pins">3·4</span><span class="d"><b>Signal mast R / G</b><small>RED while a train is in section, else GREEN</small></span></li>
+          <li><span class="pins">7</span><span class="d"><b>1× house light</b></span></li>
+          <li><span class="pins">2</span><span class="d"><b>Reed</b> → GND</span></li>
+          <li><span class="pins">8·10</span><span class="d"><b>HC-SR04</b> TRIG / ECHO<small>+ 5V and GND · divider on ECHO</small></span></li>
+          <li><span class="pins">5·6</span><span class="d"><b>OLED</b> SDA / SCL</span></li>
+        </ul>
+        <div class="ext"><b>Extensions</b>Crossing reds + signal R/G bundle to the crossing; reed + HC-SR04 to the track.</div>
+      </div>
+
+      <div class="sheet">
+        <header><h3>Node 4 &amp; 5 — Headless</h3><span class="ip">.254 / .249</span></header>
+        <ul>
+          <li><span class="pins">0·1·3·4·7·10</span><span class="d"><b>6× LED driver</b><small>scenery LEDs — zones defined later on the Pi</small></span></li>
+          <li><span class="pins">5·6</span><span class="d"><b>No OLED</b><small>leave SDA/SCL unconnected (node4's panel faulted, node5 has none)</small></span></li>
+          <li><span class="pins">8·9</span><span class="d"><b>Onboard</b> status LED + BOOT</span></li>
+        </ul>
+        <div class="ext"><b>Extensions</b>All 6 LED runs out to the buildings.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- NOTES -->
+  <section aria-labelledby="s-notes">
+    <div class="sec-head"><span class="n">05</span><h2 id="s-notes">Before you commit the joints</h2>
+      <p>read all five</p></div>
+    <div class="notes">
+      <div class="note warn">
+        <h3>Common ground is mandatory <span class="tag">critical</span></h3>
+        <p>Every emitter, the HC-SR04 <code>GND</code>, the divider's 2 kΩ-to-ground, and each node's
+          <code>GND</code> must tie back to the main system ground (Pi Pin 34 / 12 V−). Skip it and the
+          "off" LEDs glow and the HC-SR04 reads garbage.</p>
+      </div>
+      <div class="note warn">
+        <h3>Never use GPIO20 / 21 <span class="tag">trap</span></h3>
+        <p>They're the <code>UART0</code> serial port on this board, not general GPIO. Driving them
+          was the original HC-SR04 failure — that's why TRIG/ECHO moved to <code>8</code> / <code>10</code>.</p>
+      </div>
+      <div class="note key">
+        <h3>Driver recipe <span class="tag">build</span></h3>
+        <p><code>GPIO → 1 kΩ → base</code>; <code>LED anode → 220 Ω → 3V3</code>;
+          <code>cathode → collector</code>; <code>emitter → GND</code>. HIGH = on.
+          ~110 mA @ 5 V per node with every LED lit — fine on a USB-C charger.</p>
+      </div>
+      <div class="note key">
+        <h3>2N3904 — TO-92 pinout <span class="tag">orient</span></h3>
+        <div class="pkg">
+          <svg width="92" height="78" viewBox="0 0 92 78" role="img" aria-label="2N3904 in a TO-92 package, flat face toward you, legs down: Emitter, Base, Collector left to right.">
+            <path class="comp" d="M16 10 a30 30 0 0 1 60 0 L76 40 L16 40 Z"/>
+            <line class="wire" x1="28" y1="40" x2="28" y2="68"/>
+            <line class="wire" x1="46" y1="40" x2="46" y2="68"/>
+            <line class="wire" x1="64" y1="40" x2="64" y2="68"/>
+            <text class="t" x="28" y="78" text-anchor="middle" style="font-size:11px">E</text>
+            <text class="t" x="46" y="78" text-anchor="middle" style="font-size:11px">B</text>
+            <text class="t" x="64" y="78" text-anchor="middle" style="font-size:11px">C</text>
+          </svg>
+          <p style="margin:0">Flat face toward you, legs pointing down:
+            <b style="color:var(--fg)">E · B · C</b>.</p>
+        </div>
+      </div>
+      <div class="note">
+        <h3>Strap pins &amp; BOOT <span class="tag">expected</span></h3>
+        <p><code>GPIO2 / 8 / 9</code> are strap pins; <code>GPIO0</code> and <code>GPIO3</code> may glow
+          ~50 ms at reset — normal. <code>GPIO9</code> = BOOT: short press cycles the screen, long press
+          resets WiFi.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <span><b>Source of truth:</b> src/main.cpp (compile-time per NODE_ID)</span>
+    <span><b>Verified:</b> commit 925f7f1</span>
+    <span><b>Updated:</b> 2026-11-30</span>
+    <span><b>Build:</b> ~/.pio-venv/bin/pio run -t upload -e nodeN</span>
+  </footer>
+</div>
+
+<script>
+  (function () {
+    var root = document.documentElement, btn = document.getElementById('theme');
+    if (!btn) return;
+    function read() { try { return localStorage.getItem('rc-theme'); } catch (e) { return null; } }
+    function save(v) { try { localStorage.setItem('rc-theme', v); } catch (e) {} }
+    var saved = read();
+    if (saved === 'dark' || saved === 'light') root.setAttribute('data-theme', saved);
+    function cur() {
+      var a = root.getAttribute('data-theme');
+      if (a) return a;
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    function label() { btn.textContent = cur() === 'dark' ? '☀ Light' : '☾ Dark'; }
+    label();
+    btn.addEventListener('click', function () {
+      var next = cur() === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      save(next);
+      label();
+    });
+  })();
+</script>

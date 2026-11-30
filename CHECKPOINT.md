@@ -64,6 +64,10 @@ software I2C to hardware I2C (`Wire`, which the probe already uses at speed).
 
 ### Hardware setup
 
+> **Full wiring diagram:** [`docs/wiring/railcommand-wiring.html`](docs/wiring/railcommand-wiring.html)
+> — per-node GPIO map, the 2N3904 driver / HC-SR04 divider / reed schematics, and per-node
+> solder sheets with extension-lead callouts. Open in a browser. This table is the quick-reference.
+
 | Signal | GPIO | Notes |
 |--------|------|-------|
 | OLED SDA | 5 | Software I²C to SSD1306 |
@@ -225,8 +229,9 @@ Serial monitor: `pio device monitor`
   non-blocking flashing-red sequence (`updateCrossing()` in `loop()`): alternate
   every 300 ms while occupied, stop ~3 s after clear. Works with the Pi/WiFi down.
   node3 also drives a **red/green signal mast** (RED while a train's in section).
-  LED channels per node: node2 = ch0/1 crossing + ch2-5 construction lights;
-  node3 = ch0/1 crossing + ch2 signal-RED + ch3 signal-GREEN + ch4/5 house lights.
+  LED channels per node (crossing nodes have 5 total, ch0–4): node2 = ch0/1 crossing +
+  ch2–4 site lights (3, on GPIO3/4/7); node3 = ch0/1 crossing + ch2 signal-RED (GPIO3) +
+  ch3 signal-GREEN (GPIO4) + ch4 house light (1, on GPIO7).
   Crossing/signal channels are **owned** — `POST /api/led` to them returns **409**;
   `GET /api/status` reports a `crossing` (and node3 `signal`) object. All compile-time
   per `NODE_ID`; nodes 1/4/5 unchanged. Spec/plan under `docs/superpowers/`.
