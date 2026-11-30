@@ -1425,11 +1425,56 @@ bool isOccupied() {
 
   return reedActive || rangeActive;
 }
+
+enum CrossingState { XING_IDLE, XING_ACTIVE, XING_CLEARING };
+CrossingState gXingState = XING_IDLE;
+unsigned long xingClearMs = 0;     // when the section last went clear (CLEARING)
+unsigned long xingFlashMs = 0;     // last flash toggle
+bool xingPhase = false;
+
+// Drive one of the 6 LED channels and keep houseLedState in sync.
+void setChannel(int ch, bool on) {
+  digitalWrite(HOUSE_PINS[ch], on ? HIGH : LOW);
+  houseLedState[ch] = on;
+}
+
+// Non-blocking crossing state machine; call every loop(). Runs entirely on
+// local sensors — no network, so it works with the Pi/WiFi down.
+void updateCrossing() {
+  bool occ = isOccupied();
+
+  switch (gXingState) {
+    case XING_IDLE:
+      if (occ) { gXingState = XING_ACTIVE; xingFlashMs = 0; }  // start flashing at once
+      break;
+    case XING_ACTIVE:
+      if (!occ) { gXingState = XING_CLEARING; xingClearMs = millis(); }
+      break;
+    case XING_CLEARING:
+      if (occ) gXingState = XING_ACTIVE;
+      else if (millis() - xingClearMs >= XING_CLEAR_DELAY_MS) gXingState = XING_IDLE;
+      break;
+  }
+
+  if (gXingState == XING_IDLE) {
+    setChannel(XING_CH_A, false);
+    setChannel(XING_CH_B, false);
+  } else if (millis() - xingFlashMs >= XING_FLASH_MS) {
+    xingFlashMs = millis();
+    xingPhase = !xingPhase;
+    setChannel(XING_CH_A, xingPhase);
+    setChannel(XING_CH_B, !xingPhase);
+  }
+}
 #endif  // IS_CROSSING_NODE
 
 void loop() {
   // Clean up old WebSocket clients
   ws.cleanupClients();
+
+#if IS_CROSSING_NODE
+  updateCrossing();   // autonomous local crossing — independent of the Pi/WiFi
+#endif
 
   // Deferred reboot requested by an async handler (/save, /reboot): perform it
   // here once the response has had time to flush. AsyncWebServer serves
