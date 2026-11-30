@@ -1229,29 +1229,35 @@ void drawBLEScreen() {
 void drawTrainScreen() {
   u8g2.drawXBMP(X + 36 - ICON_TRAIN_W/2, ICON_Y, ICON_TRAIN_W, ICON_TRAIN_H, icon_train);
 
-  u8g2.setFont(u8g2_font_6x10_tr);
+  u8g2.setFont(u8g2_font_5x7_tr);
   char header[16];
   snprintf(header, sizeof(header), "Trains (%d)", trainCount);
-  drawCentered(TITLE_Y, header, 6);
-
-  u8g2.setFont(u8g2_font_5x7_tr);
+  drawCentered(Y + 7, header, 5);
 
   if (trainCount == 0) {
-    drawCentered(MSG_Y, "No active", 5);
-  } else {
-    char line[24];
-    bool fwd = strcmp(trains[0].direction, "forward") == 0;
-    snprintf(line, sizeof(line), "%s %s %d%%", fwd ? ">>" : "<<", trains[0].name, trains[0].speed);
-    fitEllipsis(line, BAND_W);
-    drawCentered(LINE1_Y, line, 5);
-
-    if (trainCount > 1) {
-      fwd = strcmp(trains[1].direction, "forward") == 0;
-      snprintf(line, sizeof(line), "%s %s %d%%", fwd ? ">>" : "<<", trains[1].name, trains[1].speed);
-      fitEllipsis(line, BAND_W);
-      drawCentered(LINE2_Y, line, 5);
-    }
+    u8g2.setFont(u8g2_font_6x10_tr);
+    drawCentered(LINE1_Y, "No active", 6);
+    return;
   }
+
+  // 2f: hero the lead train's speed
+  char t[6];
+  snprintf(t, sizeof(t), "%d", trains[0].speed);
+  u8g2.setFont(u8g2_font_logisoso16_tn);
+  int nw = u8g2.getStrWidth(t);
+  int gx = X + 36 - (nw + 9) / 2;
+  int by = Y + 32;
+  u8g2.drawStr(gx, by, t);
+  u8g2.setFont(u8g2_font_6x10_tr);
+  u8g2.drawStr(gx + nw + 3, by, "%");
+
+  // lead train name + direction (small, bottom)
+  bool fwd = strcmp(trains[0].direction, "forward") == 0;
+  char b[24];
+  snprintf(b, sizeof(b), "%s %s", fwd ? ">>" : "<<", trains[0].name);
+  fitEllipsis(b, BAND_W);
+  u8g2.setFont(u8g2_font_5x7_tr);
+  drawCentered(Y + 40, b, 5);
 }
 
 void drawScheduleScreen() {
@@ -1279,19 +1285,23 @@ void drawScheduleScreen() {
 void drawStatsScreen() {
   u8g2.drawXBMP(X + 36 - ICON_STATS_W/2, ICON_Y, ICON_STATS_W, ICON_STATS_H, icon_stats);
 
-  u8g2.setFont(u8g2_font_6x10_tr);
-  drawCentered(TITLE_Y, "System", 6);
-
   u8g2.setFont(u8g2_font_5x7_tr);
+  drawCentered(Y + 7, "Uptime", 5);
 
-  int memPercent = 100 - (ESP.getFreeHeap() * 100 / 327680);
-  char buf[20];
-  snprintf(buf, sizeof(buf), "Memory: %d%%", memPercent);
-  drawCentered(LINE1_Y, buf, 5);
-
+  // 2f: hero the uptime as a big H:MM numeral
   unsigned long up = (millis() - bootTime) / 1000;
-  snprintf(buf, sizeof(buf), "Up %02lu:%02lu:%02lu", up/3600, (up%3600)/60, up%60);
-  drawCentered(LINE2_Y, buf, 5);
+  char t[12];
+  snprintf(t, sizeof(t), "%lu:%02lu", up / 3600, (up % 3600) / 60);
+  u8g2.setFont(u8g2_font_logisoso16_tn);
+  int w = u8g2.getStrWidth(t);
+  u8g2.drawStr(X + 36 - w / 2, Y + 32, t);
+
+  // memory + seconds (small, bottom)
+  int memPercent = 100 - (ESP.getFreeHeap() * 100 / 327680);
+  char b[24];
+  snprintf(b, sizeof(b), "mem %d%%  %02lus", memPercent, up % 60);
+  u8g2.setFont(u8g2_font_5x7_tr);
+  drawCentered(Y + 40, b, 5);
 }
 
 void drawNewsScreen() {
@@ -1332,20 +1342,34 @@ void drawWeatherScreen() {
     u8g2.drawXBMP(X + 36 - ICON_CLOUD_W/2, ICON_Y, ICON_CLOUD_W, ICON_CLOUD_H, icon_cloud);
   }
 
-  u8g2.setFont(u8g2_font_6x10_tr);
-  // 2e: render the fetched location (previously never drawn); fall back to "Weather".
-  drawCentered(TITLE_Y, weather.location[0] ? weather.location : "Weather", 6);
-
+  // location title (small, top)
   u8g2.setFont(u8g2_font_5x7_tr);
+  drawCentered(Y + 7, weather.location[0] ? weather.location : "Weather", 5);
 
   if (weather.tempC == 0 && weather.humidity == 0 && strcmp(weather.condition, "unknown") == 0) {
-    drawCentered(MSG_Y, "Loading...", 5);
-  } else {
-    char buf[20];
-    snprintf(buf, sizeof(buf), "%dC  %d%%", weather.tempC, weather.humidity);
-    drawCentered(LINE1_Y, buf, 5);
-    drawCentered(LINE2_Y, weather.condition, 5);
+    u8g2.setFont(u8g2_font_6x10_tr);
+    drawCentered(LINE1_Y, "Loading...", 6);
+    return;
   }
+
+  // 2f: hero temperature numeral, with a small degree ring + unit
+  char t[8];
+  snprintf(t, sizeof(t), "%d", weather.tempC);
+  u8g2.setFont(u8g2_font_logisoso16_tn);
+  int nw = u8g2.getStrWidth(t);
+  const int unitW = 9;                       // degree ring + "C"
+  int gx = X + 36 - (nw + unitW) / 2;        // center the number+unit group
+  int by = Y + 32;                           // hero baseline
+  u8g2.drawStr(gx, by, t);
+  u8g2.drawCircle(gx + nw + 2, by - 13, 1);  // degree ring near the digit tops
+  u8g2.setFont(u8g2_font_6x10_tr);
+  u8g2.drawStr(gx + nw + 4, by, "C");
+
+  // humidity + condition (small, bottom)
+  u8g2.setFont(u8g2_font_5x7_tr);
+  char b[24];
+  snprintf(b, sizeof(b), "%d%% %s", weather.humidity, weather.condition);
+  drawCentered(Y + 40, b, 5);
 }
 
 #if IS_CROSSING_NODE

@@ -171,6 +171,18 @@ Serial monitor: `pio device monitor`
 
 ## Changelog since last checkpoint
 
+- **2026-11-30** — **2f hero font** (RailCommand v2 display — the final v2 polish item).
+  One big `u8g2_font_logisoso16_tn` numeral on the three number screens: **Weather**
+  temperature (degree ring via `drawCircle` + small `C`), **Trains** the lead train's
+  speed + `%` (heroes one value, so the 2nd-train line is dropped — the `Trains (N)`
+  header still shows the count), **Stats** uptime as `H:MM` (title `System`→`Uptime`;
+  memory% + seconds demoted to the small bottom line). Each screen is now one top title
+  (`Y+7`), the hero numeral (baseline `Y+32`), and one small bottom line (`Y+40`), all
+  inside the 72×40 window. Builds clean on all 5 (`node1`–`node5`); flash **88.2%**
+  (~230 KB app free — the hero font fit without trouble). **Panel-verify pending the next
+  display-node flash** — committed on the strength of the already-approved Weather-hero
+  look plus the clean build; the node1 HW-I²C reflash (still the last step) will show all
+  of v2 including 2f. **v2 is now feature-complete.**
 - **2026-11-30** — **"Elite" cleanup pass** (`/simplify`, 4-angle review), behavior-preserving.
   Dedup the crossing/signal status JSON → `addCrossingState()` and the `city_*` weather parse
   → `applyCityWeather()` (one source of truth across heartbeat + `/api/status` + WS/HTTP).
