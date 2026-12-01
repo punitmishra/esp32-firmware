@@ -1,17 +1,19 @@
 # RailCommand ESP32 Project Checkpoint
 
-**Date:** 2026-11-25
+**Date:** 2026-11-30
 **Status:** 5-node ESP32-C3 system (3 display + 2 headless LED) — WiFi/OLED/BLE working, house LED drivers, API_HOST points at the Pi (Rust `train-controller` on :5000), node-side HTTP API async (ESPAsyncWebServer), display auto-detected so one firmware runs on display and headless boards
 
 ---
 
 ## Project Overview
 
-A model railroad control system where 3 ESP32-C3 SuperMini boards act as
-scenery zone controllers:
-- Each board has an SSD1306 OLED showing live train / schedule / weather / news
-- Each board drives 6 building LEDs (houses, beacons, signs) via 2N3904 drivers
-- All three boards speak to a Raspberry Pi running the Rust
+A model railroad control system where 5 ESP32-C3 SuperMini boards (3 display +
+2 headless LED) act as scenery zone controllers:
+- Nodes 1-3 have an SSD1306 OLED showing live train / schedule / weather / news;
+  nodes 4-5 are headless (same firmware — the OLED auto-detect skips rendering)
+- Each board drives building LEDs via 2N3904 drivers — 6 channels on non-crossing
+  nodes (1/4/5), 5 on crossing nodes (2/3, where GPIO10 is the HC-SR04 echo)
+- All five boards speak to a Raspberry Pi running the Rust
   `train-controller` API (see `github.com/punitmishra/pi-railroad-control`)
 
 The Pi is the brain; the ESP32s are the scenery edge.
@@ -45,13 +47,13 @@ is a separate change in another session.
 | 1c:db:d4:c6:da:74   | node4     | .254  | OLED attached but **I2C bus faulted/intermittent** → runs headless | online ✅ |
 | cc:8d:a2:bf:f5:34   | node5     | .249  | none    | online ✅ (reflashed; .249 because .255 is the /24 broadcast) |
 
-**Known issue — slow boot on display nodes (~21s):** the boot animation's
-software-I2C `sendBuffer()` runs ~0.5s/call (weak I2C pull-ups / slow rise). The
-display works but is sluggish. Planned follow-up: move the panel from bit-banged
-software I2C to hardware I2C (`Wire`, which the probe already uses at speed).
+**Resolved — display boot speed:** the panel now runs on **hardware I2C**
+(`Wire` @400 kHz), which fixed the old ~21s software-I2C boot stall (the bit-banged
+`sendBuffer()` ran ~0.5s/call). All three display nodes — including node1,
+reflashed 2026-11-30 — now boot in ~5s.
 
 ### What's working
-- 3 ESP32-C3 nodes with static IPs and OLED displays
+- 5 ESP32-C3 nodes with static IPs (3 display + 2 headless LED)
 - WiFi (AP+STA), BLE config, 7 display screens, animated boot
 - WebSocket server on each ESP32 (port 81, `/ws`) — Pi connects as client
 - HTTP server on each (port 80), **async** (ESPAsyncWebServer) — see endpoints
@@ -59,8 +61,9 @@ software I2C to hardware I2C (`Wire`, which the probe already uses at speed).
   Pi fetches and display delays no longer starve it.
 - HTTP polling fallback for trains/schedule/weather/news every ~10 s
 - Status heartbeat (POST `/api/esp32/status`) every 5 s
-- **NEW:** 6 house LED driver pins per node (GPIO 0/1/3/4/7/10), each
-  switches a 2N3904 → LED to light a scenery building
+- House LED driver pins: **6** on non-crossing nodes (1/4/5, GPIO 0/1/3/4/7/10),
+  **5** on crossing nodes (2/3, GPIO 0/1/3/4/7 — GPIO10 is the HC-SR04 echo);
+  each switches a 2N3904 → LED to light a scenery building
 
 ### Hardware setup
 
@@ -70,20 +73,20 @@ software I2C to hardware I2C (`Wire`, which the probe already uses at speed).
 
 | Signal | GPIO | Notes |
 |--------|------|-------|
-| OLED SDA | 5 | Software I²C to SSD1306 |
+| OLED SDA | 5 | Hardware I²C (Wire @400 kHz) to SSD1306 |
 | OLED SCL | 6 | |
-| Status LED | 8 | On-board, reserved |
-| BOOT button | 9 | Short = cycle screen, long = reset WiFi |
+| Status LED | 8 | On-board (nodes 1/4/5); **GPIO8 = HC-SR04 TRIG on crossing nodes 2/3** |
+| BOOT button | 9 | Short press = cycle screen (no long-press / WiFi-reset in firmware) |
 | House LED 0 | 0 | 2N3904 low-side driver → scenery LED |
 | House LED 1 | 1 | ditto |
 | House LED 2 | 3 | |
 | House LED 3 | 4 | |
 | House LED 4 | 7 | |
-| House LED 5 | 10 | |
+| House LED 5 | 10 | nodes 1/4/5 only; **GPIO10 = HC-SR04 echo on crossing nodes 2/3** |
 
 Each driver: GPIO → 1 kΩ → 2N3904 base; LED anode → 220 Ω → node 3V3 pin;
 LED cathode → 2N3904 collector; emitter → GND. GPIO HIGH turns the LED on.
-All six emitters bus to the node GND, which **must** tie back to the
+All driver emitters bus to the node GND, which **must** tie back to the
 main system ground (Pi Pin 34 / 12 V−) or the "off" state will glow.
 
 Each node pulls ~110 mA @ 5 V with all LEDs on — well under a USB-C
@@ -106,17 +109,18 @@ charger's budget.
 | `/save` | POST | Save WiFi credentials, reboots |
 | `/api/status` | GET | Device info + LED state array |
 | `/api/trains` | GET | Last-fetched train data (cached) |
-| `/api/led` | GET | Returns `{"leds":[bool;6]}` |
-| `/api/led/<n>/<on\|off>` | POST | Drive one building LED |
+| `/api/led` | GET | Returns `{"leds":[bool;led_count]}` (6 on nodes 1/4/5, 5 on 2/3) |
+| `/api/led/<n>/<on\|off>` | POST | Drive one LED (n 0–5 on 1/4/5, 0–4 on 2/3; owned crossing/signal channels → 409) |
 | `/reboot` | GET | Reboot this node |
 
 ### Node-side WebSocket (port 81, `/ws`)
 
-Server endpoint; the Pi connects as the client. Messages are JSON with
-a `cmd` field:
-- `set_screen` — jump to a specific screen (0–6)
+Server endpoint; the Pi connects as the client. Messages are JSON with a
+top-level `type` field (a message with no `type` is dropped):
 - `train_update`, `weather_update`, `news_update`, `schedule_update` —
   push a slice of state to this node without a round-trip HTTP fetch
+- `command` — with `cmd: "screen"` (plus `screen` 0–6) to jump to a screen,
+  or `cmd: "reboot"` to reboot the node
 
 ### Pi API endpoints the firmware uses
 
@@ -315,7 +319,7 @@ curl http://192.168.0.165:5000/api/nodes | python3 -m json.tool
 ## Troubleshooting
 
 ### Node not joining WiFi
-- Long-press BOOT button → clears stored credentials, reverts to AP mode
+- Reconfigure WiFi via BLE or the node's AP config page (see "First-boot WiFi config" above). The firmware has **no** BOOT long-press reset — BOOT only cycles the screen.
 - Serial monitor during boot shows the connection attempt
 
 ### Can't reach Pi API

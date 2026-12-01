@@ -56,7 +56,7 @@ for crossing state. They remain in `GET /api/status` as well. (See the update se
 weather board is now in the firmware, **display-only**: it renders optional `city_*` fields from
 your weather payload and degrades gracefully when they're absent; it never generates weather
 locally. Providing the data is still your side — send e.g. `city_condition` / `city_temp` in the
-weather payload (or expose the single `/api/temperature` call) and the firmware will show it.
+weather payload and the firmware will show it. (There is **no** `/api/temperature` consumer in the firmware yet — a dedicated temperature fetch would be future firmware work.)
 
 **d. node5 stays at `.249`.** Confirmed on our side (it's the /24-broadcast fix — `.255` is
 unusable). We won't move it.

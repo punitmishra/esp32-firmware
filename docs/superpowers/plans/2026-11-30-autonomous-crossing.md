@@ -10,6 +10,13 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-30-autonomous-crossing-design.md`
 
+> **Implementation note (2026-11-30 — supersedes the pin/channel details below):** the HC-SR04
+> shipped on **TRIG=GPIO8, ECHO=GPIO10**, not GPIO20/21 (those are the ESP32-C3's UART0 serial
+> pins and can't be plain GPIO). Because GPIO10 became the echo, crossing nodes 2/3 dropped to
+> **5 LED channels** (`HOUSE_PINS={0,1,3,4,7}`), not 6. The `GPIO20/21` and `HOUSE_PINS[6]`
+> references below are the original plan, kept for history — see `CHECKPOINT.md` and
+> `docs/wiring/railcommand-wiring.html` for the shipped pinout.
+
 ## Global Constraints
 
 - Crossing nodes: **NODE_ID 2 and 3 only**. Signal mast: **node3 only**. Nodes 1/4/5 unchanged.

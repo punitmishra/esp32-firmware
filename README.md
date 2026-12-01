@@ -8,12 +8,12 @@ A sleek OLED display node for model railroad control systems. Features real-time
   / , _/ _ `/ / / / /__/ _ \/  ' \/  ' \/ _ `/ _ \/ _ \/ _ \/ _ `/ /
  /_/|_|\_,_/_/_/  \___/\___/_/_/_/_/_/_/\_,_/_//_/\___/\___/\_,_/_/
 
-              ESP32-C3 Display Node v1.0
+              ESP32-C3 Display Node v2
 ```
 
 ## Features
 
-- **7 Auto-cycling Display Screens** with smooth slide-in transitions
+- **7 core auto-cycling screens** (plus a Crossing screen on crossing nodes, and a Rail-City weather screen when the Pi sends city weather) with smooth slide-in transitions
 - **Animated Boot Sequence** - Train animation with smoke puffs
 - **Real-time Updates** via WebSocket
 - **Live News** from BBC World News RSS feed
@@ -67,7 +67,7 @@ pip3 install platformio
 Edit `src/main.cpp`:
 
 ```cpp
-#define API_HOST "192.168.0.177"  // Your server IP
+#define API_HOST "192.168.0.165"  // Pi running the Rust train-controller
 #define API_PORT 5000
 ```
 
@@ -81,7 +81,7 @@ pio run -t upload -e node1   # or node2 / node3 — see CHECKPOINT.md
 ### 4. Configure WiFi
 
 **First Boot:**
-1. Connect to WiFi: `ESP32-C3-XXXX` (password: `12345678`)
+1. Connect to WiFi: `RailCmd-Node-<N>` (e.g. `RailCmd-Node-1`; password: `12345678`)
 2. Open http://192.168.4.1
 3. Enter your WiFi credentials and save
 4. Device reboots and connects to your network
@@ -104,7 +104,7 @@ Dashboard: http://YOUR_SERVER_IP:5000
 | Bluetooth | 4s | Device name, paired count |
 | Trains | 4s | Active trains (speed/direction) |
 | Schedule | 4s | Departure times, platforms |
-| System | 4s | Memory usage, uptime |
+| Stats | 4s | Memory usage, uptime (on-screen title "Uptime") |
 | News | 6s | BBC headlines (scrolling) |
 | Weather | 6s | Temperature, humidity |
 
@@ -113,17 +113,17 @@ Dashboard: http://YOUR_SERVER_IP:5000
 ## Screen Layout
 
 All screens use consistent positioning (Y offsets from visible area top):
-- Icon: Y+12 (centered horizontally, 12px margin from top)
-- Title: Y+30
-- Content Line 1: Y+38
-- Content Line 2: Y+46
+- Icon: Y+2 (centered horizontally)
+- Title: Y+24
+- Content Line 1: Y+32
+- Content Line 2: Y+40 (nothing draws below this — the visible band ends at Y+40)
 
 ```
 ┌──────────────────────────────────────┐
-│           [ICON]                     │  Y+12
-│           Title                      │  Y+30
-│         Content Line 1               │  Y+38
-│         Content Line 2               │  Y+46
+│           [ICON]                     │  Y+2
+│           Title                      │  Y+24
+│         Content Line 1               │  Y+32
+│         Content Line 2               │  Y+40
 └──────────────────────────────────────┘
         72px wide, 40px tall
 ```
@@ -144,8 +144,8 @@ a WebSocket server on port 81 (`/ws`). The HTTP routes:
 | `/save` | POST | Save WiFi credentials, then reboots |
 | `/api/status` | GET | Device info + LED state array |
 | `/api/trains` | GET | Last-fetched train data (cached) |
-| `/api/led` | GET | `{"leds":[bool x6]}` |
-| `/api/led/<n>/<on\|off>` | POST | Drive one building LED (0–5) |
+| `/api/led` | GET | `{"leds":[bool x led_count]}` — 6 on nodes 1/4/5, 5 on crossing 2/3 |
+| `/api/led/<n>/<on\|off>` | POST | Drive one LED (n 0–5 on 1/4/5, 0–4 on 2/3; owned crossing/signal channels → 409) |
 | `/reboot` | GET | Reboot this node |
 
 The server runs on the AsyncTCP task, independent of the main `loop()`, so it
@@ -157,9 +157,9 @@ map, and the Pi-side API.
 ## API Server
 
 > **Note:** this section describes an earlier single-node Flask setup. The
-> current system is 3 nodes talking to a Raspberry Pi running the Rust
-> `train-controller`; see `CHECKPOINT.md` for the up-to-date topology, IPs, and
-> endpoints.
+> current system is 5 nodes (3 display + 2 headless LED) talking to a Raspberry
+> Pi running the Rust `train-controller`; see `CHECKPOINT.md` for the up-to-date
+> topology, IPs, and endpoints.
 
 ### Endpoints
 
@@ -188,7 +188,7 @@ map, and the Pi-side API.
 
 **ESP32 → Server:**
 ```json
-{"type": "register", "device": "ESP32-C3-F610", "ip": "192.168.0.253"}
+{"type": "register", "device": "RailCmd-Node-3", "ip": "192.168.0.253"}
 ```
 
 ## Project Structure
@@ -197,7 +197,7 @@ map, and the Pi-side API.
 esp32-firmware/
 ├── platformio.ini      # PlatformIO configuration
 ├── src/
-│   └── main.cpp        # Main firmware (~1100 lines)
+│   └── main.cpp        # Main firmware (~1700 lines)
 ├── README.md           # This file
 └── CHECKPOINT.md       # Development notes
 
@@ -220,8 +220,8 @@ void drawMyScreen() {
 }
 ```
 
-2. Add to `updateDisplay()` switch statement
-3. Increment `TOTAL_SCREENS`
+2. Add a `Screen{}` entry to the `SCREENS[]` registry (draw fn, name, icon,
+   dwell, optional `enabled()`) — `SCREEN_COUNT` updates automatically
 
 ### Custom Icons
 
@@ -262,7 +262,7 @@ pio run              # Rebuild
 **ESP32 (auto-installed via PlatformIO):**
 - U8g2 - OLED display driver
 - ArduinoJson - JSON parsing
-- WebSockets - WebSocket client
+- ESPAsyncWebServer + AsyncTCP - async HTTP + WebSocket server
 - ESP32 BLE Arduino - Bluetooth LE
 
 **Python API Server:**
@@ -291,8 +291,8 @@ python3 -m platformio device monitor
 cd railcommand-api && python3 app.py
 
 # Test API
-curl http://192.168.0.177:5000/api/trains
-curl http://192.168.0.177:5000/api/weather
+curl http://192.168.0.165:5000/api/trains
+curl http://192.168.0.165:5000/api/weather
 ```
 
 ## License
